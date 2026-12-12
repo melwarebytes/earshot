@@ -3,28 +3,30 @@
 use crate::Device;
 use crate::protocol::{Anc, Cell, Eq, Model, Request};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Pos2, Rect, RichText,
-    Sense, Shape, Stroke, Ui, Vec2, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect,
+    RichText, Sense, Shape, Stroke, Ui, vec2,
 };
 
-pub const W: f32 = 320.0;
-const PAD: f32 = 18.0;
-const BG: Color32 = Color32::from_rgb(0x15, 0x15, 0x15);
-const BORDER: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x2E);
-const IDLE: Color32 = Color32::from_rgb(0x20, 0x20, 0x20);
-const HOVER: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2C);
-const TRACK: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
-const TEXT: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
-const DIM: Color32 = Color32::from_rgb(0x8C, 0x8C, 0x8C);
-const ACCENT: Color32 = Color32::from_rgb(0xC9, 0x3D, 0x3D);
+pub const W: f32 = 340.0;
+const OUTER: f32 = 12.0;
+const BG: Color32 = Color32::BLACK;
+const BORDER: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+const CARD: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1C);
+const BTN: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x2E);
+const BTN_HOVER: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+const CHIP: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
+const TEXT: Color32 = Color32::from_rgb(0xF2, 0xF2, 0xF2);
+const DIM: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
+/// The single accent: only the selected EQ preset uses it.
+const ACCENT: Color32 = Color32::from_rgb(0xE5, 0x25, 0x2A);
 const OK: Color32 = Color32::from_rgb(0x4C, 0xB0, 0x7A);
 const WARN: Color32 = Color32::from_rgb(0xD9, 0xA4, 0x41);
 
-fn bold() -> FontFamily {
-    FontFamily::Name("bold".into())
+fn serif() -> FontFamily {
+    FontFamily::Name("serif".into())
 }
 
-/// Segoe UI from the OS if present (not bundled); egui's defaults otherwise.
+/// Segoe UI / Georgia from the OS if present (nothing bundled); egui's defaults otherwise.
 pub fn setup(ctx: &egui::Context) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = Color32::TRANSPARENT;
@@ -33,31 +35,29 @@ pub fn setup(ctx: &egui::Context) {
     ctx.set_visuals(v);
     let mut fonts = egui::FontDefinitions::default();
     let base = fonts.families[&FontFamily::Proportional].clone();
-    let mut bold_stack = base.clone();
-    for (key, file, bolds) in [
-        ("segoe", "segoeui.ttf", false),
-        ("segoe-bold", "segoeuib.ttf", true),
-    ] {
-        let path = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
-        if let Ok(bytes) = std::fs::read(format!(r"{path}\Fonts\{file}")) {
-            fonts
-                .font_data
-                .insert(key.into(), egui::FontData::from_owned(bytes).into());
-            if bolds {
-                bold_stack.insert(0, key.into());
-            } else {
-                fonts
-                    .families
-                    .get_mut(&FontFamily::Proportional)
-                    .expect("proportional family")
-                    .insert(0, key.into());
-                if !bold_stack.contains(&key.to_owned()) {
-                    bold_stack.insert(0, key.into());
-                }
-            }
-        }
+    let mut serif_stack = base;
+    let dir = format!(
+        r"{}\Fonts",
+        std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into())
+    );
+    if let Ok(b) = std::fs::read(format!(r"{dir}\segoeui.ttf")) {
+        fonts
+            .font_data
+            .insert("segoe".into(), egui::FontData::from_owned(b).into());
+        fonts
+            .families
+            .get_mut(&FontFamily::Proportional)
+            .expect("proportional family")
+            .insert(0, "segoe".into());
+        serif_stack.insert(0, "segoe".into());
     }
-    fonts.families.insert(bold(), bold_stack);
+    if let Ok(b) = std::fs::read(format!(r"{dir}\georgia.ttf")) {
+        fonts
+            .font_data
+            .insert("georgia".into(), egui::FontData::from_owned(b).into());
+        serif_stack.insert(0, "georgia".into());
+    }
+    fonts.families.insert(serif(), serif_stack);
     ctx.set_fonts(fonts);
 }
 
@@ -66,63 +66,43 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-fn text(ui: &mut Ui, s: impl Into<String>, size: f32, color: Color32, family: FontFamily) {
-    ui.label(
-        RichText::new(s)
-            .font(FontId::new(size, family))
-            .color(color),
-    );
+fn text(ui: &mut Ui, s: impl Into<String>, size: f32, color: Color32) {
+    ui.label(RichText::new(s).size(size).color(color));
 }
 
-fn section(ui: &mut Ui, s: &str) {
-    ui.add_space(20.0);
-    text(ui, s.to_uppercase(), 10.5, DIM, bold());
-    ui.add_space(6.0);
-}
-
-/// Rounded button with a smooth hover fade. Returns true when clicked.
-fn pill(ui: &mut Ui, label: &str, on: bool, size: Vec2, font: f32) -> bool {
-    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
-    let t = ui.ctx().animate_bool_responsive(r.id, r.hovered());
-    let (fill, fg) = if on {
-        (mix(ACCENT, Color32::WHITE, t * 0.08), Color32::WHITE)
-    } else {
-        (mix(IDLE, HOVER, t), mix(DIM, TEXT, 0.4 + 0.6 * t))
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(10), fill);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        FontId::proportional(font),
-        fg,
-    );
-    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
-}
-
-/// Content-sized chip.
-fn chip(ui: &mut Ui, label: &str, on: bool) -> bool {
-    let w = ui
-        .painter()
-        .layout_no_wrap(label.into(), FontId::proportional(12.0), TEXT)
-        .size()
-        .x;
-    pill(ui, label, on, vec2(w + 16.0, 30.0), 12.0)
+/// Dark rounded card with a title and a grey status line; `body` draws the rest.
+fn card(ui: &mut Ui, title: &str, sub: &str, body: impl FnOnce(&mut Ui)) {
+    let w = ui.available_width();
+    egui::Frame::new()
+        .fill(CARD)
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            ui.set_width(w - 32.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            text(ui, title, 15.0, TEXT);
+            text(ui, sub, 13.0, DIM);
+            ui.add_space(12.0);
+            body(ui);
+        });
 }
 
 fn bar(ui: &mut Ui, pct: Option<u8>) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(3), TRACK);
+    p.rect_filled(rect, CornerRadius::same(2), BTN);
     if let Some(v) = pct {
         let mut fill = rect;
-        fill.set_width((rect.width() * v.min(100) as f32 / 100.0).max(5.0));
-        let c = if v <= 15 { ACCENT } else { TEXT };
-        p.rect_filled(fill, CornerRadius::same(3), c);
+        fill.set_width((rect.width() * v.min(100) as f32 / 100.0).max(4.0));
+        p.rect_filled(
+            fill,
+            CornerRadius::same(2),
+            if v <= 15 { ACCENT } else { TEXT },
+        );
     }
 }
 
-fn bolt(ui: &mut Ui, c: Pos2, color: Color32) {
+fn bolt(painter: &Painter, c: Pos2, color: Color32) {
     let t = |pts: [(f32, f32); 3]| {
         Shape::convex_polygon(
             pts.iter().map(|&(x, y)| c + vec2(x, y)).collect(),
@@ -130,53 +110,27 @@ fn bolt(ui: &mut Ui, c: Pos2, color: Color32) {
             Stroke::NONE,
         )
     };
-    ui.painter().add(t([(2.0, -7.0), (-3.5, 1.5), (1.0, 1.5)]));
-    ui.painter()
-        .add(t([(-1.0, -1.5), (3.5, -1.5), (-2.0, 7.0)]));
+    painter.add(t([(2.0, -7.0), (-3.5, 1.5), (1.0, 1.5)]));
+    painter.add(t([(-1.0, -1.5), (3.5, -1.5), (-2.0, 7.0)]));
 }
 
-/// Big percentage readout with optional bolt, then the bar.
+/// Big percentage with optional bolt, then a thin bar.
 fn readout(ui: &mut Ui, cell: Option<Cell>, size: f32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         match cell {
             Some(c) => {
-                text(ui, format!("{}%", c.percent.min(100)), size, TEXT, bold());
+                text(ui, format!("{}%", c.percent.min(100)), size, TEXT);
                 if c.charging {
                     let (r, _) = ui.allocate_exact_size(vec2(12.0, size), Sense::hover());
-                    bolt(ui, r.center() + vec2(0.0, 2.0), OK);
+                    bolt(ui.painter(), r.center() + vec2(0.0, 2.0), OK);
                 }
             }
-            None => text(ui, "--", size, DIM, bold()),
+            None => text(ui, "--", size, DIM),
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     bar(ui, cell.map(|c| c.percent));
-}
-
-fn switch(ui: &mut Ui, title: &str, desc: &str, on: bool) -> bool {
-    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-    let t = ui.ctx().animate_bool_responsive(r.id, on);
-    let p = ui.painter();
-    p.text(
-        rect.left_top() + vec2(0.0, 3.0),
-        Align2::LEFT_TOP,
-        title,
-        FontId::proportional(13.5),
-        TEXT,
-    );
-    p.text(
-        rect.left_top() + vec2(0.0, 22.0),
-        Align2::LEFT_TOP,
-        desc,
-        FontId::proportional(11.5),
-        DIM,
-    );
-    let track = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(36.0, 20.0));
-    p.rect_filled(track, CornerRadius::same(10), mix(TRACK, ACCENT, t));
-    let kx = track.left() + 10.0 + 16.0 * t;
-    p.circle_filled(Pos2::new(kx, track.center().y), 7.0, Color32::WHITE);
-    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
@@ -193,28 +147,27 @@ fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
         (None, None) => ("budbar", "Connecting\u{2026}".to_owned(), WARN),
         (None, Some(why)) => ("budbar", format!("No device \u{2014} {why}"), DIM),
     };
+    ui.add_space(6.0);
     let r = ui
         .vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add(egui::Label::new(
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
                 RichText::new(name)
-                    .font(FontId::new(18.0, bold()))
+                    .font(FontId::new(24.0, serif()))
                     .color(TEXT),
-            ));
+            );
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
                 ui.painter().circle_filled(r.center(), 3.5, dot);
-                text(ui, line, 12.0, DIM, FontFamily::Proportional);
+                text(ui, line, 12.0, DIM);
             });
         })
         .response;
     if let Some(f) = d.and_then(|d| d.firmware.as_ref()) {
         r.on_hover_text(format!("Firmware {f}"));
     }
-}
-
-fn battery(ui: &mut Ui, d: &Device) {
-    section(ui, "Battery");
+    let Some(d) = d else { return };
+    ui.add_space(14.0);
     let b = &d.battery;
     if d.model == Model::Headphone1 || b.single.is_some() {
         readout(ui, b.single.or(b.left).or(b.right), 30.0);
@@ -225,70 +178,160 @@ fn battery(ui: &mut Ui, d: &Device) {
         .filter(|(_, c)| c.is_some())
         .collect();
     if cells.is_empty() {
-        text(ui, "--", 30.0, DIM, bold());
+        text(ui, "--", 30.0, DIM);
         return;
     }
     ui.columns(cells.len(), |cols| {
         for (col, (label, c)) in cols.iter_mut().zip(cells) {
-            text(col, label, 11.5, DIM, FontFamily::Proportional);
+            text(col, label, 11.5, DIM);
             readout(col, c, 22.0);
         }
     });
 }
 
-/// ANC levels the model offers. ponytail: both known models take all four; narrow per model if one doesn't.
+#[derive(Clone, Copy)]
+enum Glyph {
+    Anc,
+    Open,
+    Off,
+}
+
+fn glyph(p: &Painter, c: Pos2, g: Glyph, color: Color32) {
+    let st = Stroke::new(2.0, color);
+    match g {
+        Glyph::Anc => {
+            // Open ring (gap at the bottom) around a centre dot.
+            let pts = (0..=24)
+                .map(|i| {
+                    let a = (125.0 + 290.0 * i as f32 / 24.0).to_radians();
+                    c + vec2(a.cos(), a.sin()) * 9.0
+                })
+                .collect();
+            p.add(Shape::line(pts, st));
+            p.circle_filled(c, 2.2, color);
+        }
+        Glyph::Open => {
+            for i in 0..12 {
+                let a = (i as f32 * 30.0).to_radians();
+                p.circle_filled(c + vec2(a.cos(), a.sin()) * 10.0, 1.4, color);
+            }
+            p.circle_filled(c, 2.6, color);
+        }
+        Glyph::Off => {
+            p.circle_stroke(c, 9.0, st);
+            p.line_segment([c + vec2(-7.0, -7.0), c + vec2(7.0, 7.0)], st);
+        }
+    }
+}
+
+/// Round glyph button with a caption underneath, centred in its column.
+fn round_btn(ui: &mut Ui, label: &str, g: Glyph, on: bool) -> bool {
+    let size = vec2(ui.available_width(), 48.0 + 6.0 + 16.0);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let t = ui.ctx().animate_bool_responsive(r.id, r.hovered());
+    let c = rect.center_top() + vec2(0.0, 24.0);
+    let p = ui.painter();
+    let (fill, fg, cap) = if on {
+        (TEXT, Color32::BLACK, TEXT)
+    } else {
+        (mix(BTN, BTN_HOVER, t), TEXT, DIM)
+    };
+    p.circle_filled(c, 24.0, fill);
+    glyph(p, c, g, fg);
+    p.text(
+        rect.center_bottom() - vec2(0.0, 8.0),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(12.0),
+        cap,
+    );
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Thin bar selector with a caption.
+fn level(ui: &mut Ui, label: &str, on: bool) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+    let t = ui.ctx().animate_bool_responsive(r.id, r.hovered());
+    let bar = Rect::from_min_size(rect.min + vec2(4.0, 2.0), vec2(rect.width() - 8.0, 4.0));
+    let (c, cap) = if on {
+        (TEXT, TEXT)
+    } else {
+        (mix(BTN, BTN_HOVER, t), DIM)
+    };
+    ui.painter().rect_filled(bar, CornerRadius::same(2), c);
+    ui.painter().text(
+        rect.center_bottom() - vec2(0.0, 8.0),
+        Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(12.0),
+        cap,
+    );
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// ANC levels the model offers, low to adaptive.
+/// ponytail: both known models take all four; narrow per model if one doesn't.
 fn levels(_m: Model) -> [Anc; 4] {
-    [Anc::High, Anc::Mid, Anc::Low, Anc::Adaptive]
+    [Anc::Low, Anc::Mid, Anc::High, Anc::Adaptive]
 }
 
 fn is_nc(a: Anc) -> bool {
     !matches!(a, Anc::Off | Anc::Transparency)
 }
 
+fn level_name(a: Anc) -> &'static str {
+    match a {
+        Anc::High => "High",
+        Anc::Mid => "Mid",
+        Anc::Low => "Low",
+        _ => "Adaptive",
+    }
+}
+
 fn noise(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
-    section(ui, "Noise control");
+    let sub = match d.anc {
+        Some(a) if is_nc(a) => format!("On \u{b7} {}", level_name(a)),
+        Some(Anc::Transparency) => "Transparency".into(),
+        Some(_) => "Off".into(),
+        None => "\u{2026}".into(),
+    };
     let mut pick = None;
-    let avail = ui.available_width() - 12.0;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    card(ui, "Noise cancellation", &sub, |ui| {
         let cur = d.anc;
-        for (label, w, on, target) in [
-            ("Off", 0.6, cur == Some(Anc::Off), Anc::Off),
-            (
-                "Transparency",
-                1.0,
-                cur == Some(Anc::Transparency),
-                Anc::Transparency,
-            ),
-            (
+        let nc = d.last_nc.unwrap_or(Anc::High);
+        ui.columns(3, |c| {
+            if round_btn(
+                &mut c[0],
                 "Noise cancelling",
-                1.25,
+                Glyph::Anc,
                 cur.is_some_and(is_nc),
-                d.last_nc.unwrap_or(Anc::High),
-            ),
-        ] {
-            if pill(ui, label, on, vec2(avail * w / 2.85, 40.0), 12.5) {
-                pick = Some(target);
+            ) {
+                pick = Some(nc);
             }
-        }
-    });
-    if d.anc.is_some_and(is_nc) {
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for a in levels(d.model) {
-                let label = match a {
-                    Anc::High => "High",
-                    Anc::Mid => "Mid",
-                    Anc::Low => "Low",
-                    _ => "Adaptive",
-                };
-                if chip(ui, label, d.anc == Some(a)) {
-                    pick = Some(a);
-                }
+            if round_btn(
+                &mut c[1],
+                "Transparency",
+                Glyph::Open,
+                cur == Some(Anc::Transparency),
+            ) {
+                pick = Some(Anc::Transparency);
+            }
+            if round_btn(&mut c[2], "Off", Glyph::Off, cur == Some(Anc::Off)) {
+                pick = Some(Anc::Off);
             }
         });
-    }
+        if cur.is_some_and(is_nc) {
+            ui.add_space(14.0);
+            let lv = levels(d.model);
+            ui.columns(lv.len(), |c| {
+                for (col, a) in c.iter_mut().zip(lv) {
+                    if level(col, level_name(a), cur == Some(a)) {
+                        pick = Some(a);
+                    }
+                }
+            });
+        }
+    });
     if let Some(a) = pick {
         d.anc = Some(a);
         if is_nc(a) {
@@ -298,54 +341,113 @@ fn noise(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     }
 }
 
+/// Uppercase label with letter spacing, centred on `c`.
+fn spaced(p: &Painter, c: Pos2, s: &str, size: f32, color: Color32) {
+    let gap = 1.2;
+    let glyphs: Vec<_> = s
+        .to_uppercase()
+        .chars()
+        .map(|ch| p.layout_no_wrap(ch.to_string(), FontId::proportional(size), color))
+        .collect();
+    let total: f32 = glyphs.iter().map(|g| g.size().x + gap).sum::<f32>() - gap;
+    let mut x = c.x - total / 2.0;
+    for g in glyphs {
+        let w = g.size().x;
+        p.galley(Pos2::new(x, c.y - g.size().y / 2.0), g, color);
+        x += w + gap;
+    }
+}
+
 fn equalizer(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
-    section(ui, "Equalizer");
     let mut presets = Eq::PICKABLE.to_vec();
     if let Some(e) = d.eq
         && !presets.contains(&e)
     {
         presets.push(e); // device reports a preset we do not offer: still show it
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(5.0, 6.0);
-        for e in presets {
-            if chip(ui, e.label(), d.eq == Some(e)) {
-                d.eq = Some(e);
-                out.push(Request::SetEq(e));
-            }
+    let sub = d.eq.map_or("\u{2026}", Eq::label);
+    card(ui, "Equaliser", sub, |ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        for row in presets.chunks(2) {
+            ui.columns(2, |c| {
+                for (col, &e) in c.iter_mut().zip(row) {
+                    let (rect, r) =
+                        col.allocate_exact_size(vec2(col.available_width(), 36.0), Sense::click());
+                    let on = d.eq == Some(e);
+                    let t = col.ctx().animate_bool_responsive(r.id, r.hovered());
+                    let fill = if on { ACCENT } else { mix(CHIP, BTN_HOVER, t) };
+                    col.painter()
+                        .rect_filled(rect, CornerRadius::same(18), fill);
+                    spaced(
+                        col.painter(),
+                        rect.center(),
+                        e.label(),
+                        10.5,
+                        if on { Color32::WHITE } else { DIM },
+                    );
+                    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        d.eq = Some(e);
+                        out.push(Request::SetEq(e));
+                    }
+                }
+            });
         }
     });
 }
 
+/// Small card: title, grey subtitle and a monochrome switch.
+fn switch_card(ui: &mut Ui, title: &str, desc: &str, on: bool) -> bool {
+    let w = ui.available_width();
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(CARD)
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(egui::Margin::same(16))
+        .show(ui, |ui| {
+            let (rect, r) = ui.allocate_exact_size(vec2(w - 32.0, 36.0), Sense::click());
+            let t = ui.ctx().animate_bool_responsive(r.id, on);
+            let p = ui.painter();
+            p.text(
+                rect.left_top(),
+                Align2::LEFT_TOP,
+                title,
+                FontId::proportional(15.0),
+                TEXT,
+            );
+            p.text(
+                rect.left_top() + vec2(0.0, 20.0),
+                Align2::LEFT_TOP,
+                desc,
+                FontId::proportional(12.0),
+                DIM,
+            );
+            let track =
+                Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(40.0, 22.0));
+            p.rect_filled(track, CornerRadius::same(11), mix(BTN, TEXT, t));
+            let kx = track.left() + 11.0 + 18.0 * t;
+            p.circle_filled(
+                Pos2::new(kx, track.center().y),
+                8.0,
+                mix(TEXT, Color32::BLACK, t),
+            );
+            clicked = r.on_hover_cursor(CursorIcon::PointingHand).clicked();
+        });
+    clicked
+}
+
 fn toggles(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
-    let ear = d.model != Model::Ear2;
-    if !ear && d.low_lag.is_none() {
-        return;
-    }
-    section(ui, "Features");
-    if ear
-        && switch(
-            ui,
-            "Ear detection",
-            "Pause audio when removed",
-            d.in_ear.unwrap_or(false),
-        )
-    {
+    if d.model != Model::Ear2 {
         let on = !d.in_ear.unwrap_or(false);
-        d.in_ear = Some(on);
-        out.push(Request::SetInEar(on));
+        if switch_card(ui, "Ear detection", "Pause audio when removed", !on) {
+            d.in_ear = Some(on);
+            out.push(Request::SetInEar(on));
+        }
     }
-    if d.low_lag.is_some()
-        && switch(
-            ui,
-            "Low latency",
-            "Less lag for games and video",
-            d.low_lag.unwrap_or(false),
-        )
+    if let Some(cur) = d.low_lag
+        && switch_card(ui, "Low latency", "Less lag for games and video", cur)
     {
-        let on = !d.low_lag.unwrap_or(false);
-        d.low_lag = Some(on);
-        out.push(Request::SetLowLag(on));
+        d.low_lag = Some(!cur);
+        out.push(Request::SetLowLag(!cur));
     }
 }
 
@@ -355,26 +457,26 @@ pub fn draw(ui: &mut Ui, dev: &mut Option<Device>, status: Option<&str>) -> (Vec
     let frame = egui::Frame::new()
         .fill(BG)
         .stroke(Stroke::new(1.0, BORDER))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(PAD as i8));
+        .corner_radius(CornerRadius::same(18))
+        .inner_margin(egui::Margin::same(OUTER as i8));
     let r = frame.show(ui, |ui| {
-        ui.set_width(W - 2.0 * PAD - 2.0);
+        ui.set_width(W - 2.0 * OUTER - 2.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
         header(ui, dev.as_ref(), status);
         if let Some(d) = dev {
-            battery(ui, d);
+            ui.add_space(8.0);
             noise(ui, d, &mut out);
             equalizer(ui, d, &mut out);
             toggles(ui, d, &mut out);
         }
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        ui.vertical_centered(|ui| {
             let q = ui.add(
                 egui::Label::new(RichText::new("Quit").size(11.5).color(DIM)).sense(Sense::click()),
             );
             if q.hovered() {
-                let y = q.rect.bottom();
                 ui.painter()
-                    .hline(q.rect.x_range(), y, Stroke::new(1.0, DIM));
+                    .hline(q.rect.x_range(), q.rect.bottom(), Stroke::new(1.0, DIM));
             }
             if q.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 std::process::exit(0);
