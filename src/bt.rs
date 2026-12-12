@@ -51,10 +51,16 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Request>) {
     let mut backoff = Duration::from_secs(2);
     loop {
         let (reason, was_connected) = match connect() {
-            Ok((sock, name)) => (session(tx, rx, &sock, &name), true),
-            Err(e) => (e, false),
+            Ok((sock, name)) => {
+                log_note(&format!("connect ok: {name:?}"));
+                (session(tx, rx, &sock, &name), true)
+            }
+            Err(e) => {
+                log_note(&format!("connect err: {e}"));
+                (e, false)
+            }
         };
-        log_note(&reason);
+        log_note(&format!("disconnected: {reason}"));
         if tx.send(Event::Disconnected(reason)).is_err() {
             return;
         }
@@ -132,6 +138,7 @@ fn init_requests(m: Model) -> Vec<Request> {
 /// Runs until the link drops; returns the reason.
 fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name: &str) -> String {
     let model = Model::from_name(name);
+    log_note(&format!("model from name: {model:?}"));
     if tx
         .send(Event::Connected {
             name: name.to_string(),
@@ -163,9 +170,17 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
                 }
                 log_frame("RX", &buf);
                 for f in dec.push(&buf) {
-                    if let Some(m) = parse(&f)
-                        && rtx.send(Event::Msg(m)).is_err()
-                    {
+                    let Some(m) = parse(&f) else {
+                        log_note(&format!(
+                            "rx cmd=0x{:04X} fsn={} payload={} (not decoded)",
+                            f.cmd,
+                            f.fsn,
+                            hex(&f.payload)
+                        ));
+                        continue;
+                    };
+                    log_note(&format!("rx cmd=0x{:04X} -> {m:?}", f.cmd));
+                    if rtx.send(Event::Msg(m)).is_err() {
                         break;
                     }
                 }
@@ -178,6 +193,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
             fsn = next_fsn(fsn);
             let bytes = req.encode(fsn);
             log_frame("TX", &bytes);
+            log_note(&format!("tx {req:?}"));
             writer.WriteBytes(&bytes).map_err(s)?;
             writer.StoreAsync().map_err(s)?.join().map_err(s)?;
             Ok(())
@@ -254,15 +270,18 @@ fn log_line(line: &str) {
     }
 }
 
-fn log_frame(dir: &str, bytes: &[u8]) {
-    if LOG.get().is_none() {
-        return;
-    }
-    let mut hex = String::with_capacity(bytes.len() * 3);
+fn hex(bytes: &[u8]) -> String {
+    let mut h = String::with_capacity(bytes.len() * 3);
     for b in bytes {
-        let _ = write!(hex, "{b:02X} ");
+        let _ = write!(h, "{b:02X} ");
     }
-    log_line(&format!("{dir} {}", hex.trim_end()));
+    h.trim_end().to_string()
+}
+
+fn log_frame(dir: &str, bytes: &[u8]) {
+    if LOG.get().is_some() {
+        log_line(&format!("{dir} {}", hex(bytes)));
+    }
 }
 
 fn log_note(msg: &str) {
