@@ -1,0 +1,15 @@
+/target
+/re/
+CLAUDE.md
+.claude/
+*.apk
+*.apkm
+*.apks
+*.xapk
+*.zip
+*.dex
+*.so
+graphify-out/
+.env
+*.pem
+*.key
