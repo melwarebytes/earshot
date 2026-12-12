@@ -32,3 +32,12 @@ jobs:
       - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: /language:${{ matrix.language }}
+          # Code scanning upload needs GitHub Advanced Security on private repos.
+          # Switch to `always` (and drop the artifact step) if the repo goes public.
+          upload: never
+          output: sarif-results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codeql-${{ matrix.language }}-sarif
+          path: sarif-results
+          retention-days: 14
