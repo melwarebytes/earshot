@@ -257,12 +257,25 @@ impl Battery {
     }
 }
 
+/// Payloads shaped `[count] ([id, value])*`; only whole pairs, at most `count`.
+fn pairs(p: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
+    let (count, rest) = p.split_first().map_or((0, &[][..]), |(&c, r)| (c, r));
+    rest.as_chunks::<2>()
+        .0
+        .iter()
+        .take(usize::from(count))
+        .map(|e| (e[0], e[1]))
+}
+
+/// Id of the in-ear detection switch in the `0xC00E` / `0xF004` list.
+const IN_EAR_ID: u8 = 1;
+/// Switch value meaning "on" (matches what we write). Unverified on hardware.
+const SWITCH_ON: u8 = 1;
+
 fn parse_battery(p: &[u8]) -> Battery {
     let mut b = Battery::default();
-    let Some((&count, rest)) = p.split_first() else {
-        return b;
-    };
-    for e in rest.as_chunks::<2>().0.iter().take(usize::from(count)) {
+    for (id, val) in pairs(p) {
+        let e = [id, val];
         let percent = e[1] & 0x7F;
         if percent > 100 {
             continue;
@@ -300,7 +313,8 @@ pub enum Request {
 impl Request {
     pub fn encode(self, fsn: u8) -> Vec<u8> {
         let (cmd, payload): (u16, Vec<u8>) = match self {
-            Request::Model => (0xC00C, vec![]),
+            // 0xC01C is the model id; 0xC00C is the colour id (reply is one byte).
+            Request::Model => (0xC01C, vec![]),
             Request::Firmware => (0xC042, vec![]),
             Request::Battery => (0xC007, vec![]),
             Request::GetAnc => (0xC01E, vec![]),
@@ -308,7 +322,7 @@ impl Request {
             Request::GetEq => (0xC01F, vec![]),
             Request::SetEq(e) => (0xF010, vec![e.code()]),
             Request::GetInEar => (0xC00E, vec![]),
-            Request::SetInEar(on) => (0xF004, vec![1, 1, u8::from(on)]),
+            Request::SetInEar(on) => (0xF004, vec![1, IN_EAR_ID, if on { SWITCH_ON } else { 0 }]),
             Request::GetLowLag => (0xC041, vec![]),
             Request::SetLowLag(on) => (0xF040, vec![if on { 2 } else { 1 }]),
         };
@@ -345,12 +359,15 @@ pub fn parse(f: &Frame) -> Option<Message> {
     match f.cmd & 0x7FFF {
         0x4007 | 0x6001 => Some(Message::Battery(parse_battery(p))),
         0x401E | 0x6003 => {
-            // Mode byte is payload[1] in the 3-byte form (mirrors the write), else payload[0].
+            // First triple is `[1, mode, level]` (mirrors the write); the reply may
+            // carry more triples after it. A bare one-byte payload is the mode.
             let c = if p.len() >= 2 { p[1] } else { *p.first()? };
             Anc::from_code(c).map(Message::Anc)
         }
         0x401F => Eq::from_code(*p.first()?).map(Message::Eq),
-        0x400E => Some(Message::InEar(*p.get(1)? == 1)),
+        0x400E => pairs(p)
+            .find(|&(id, _)| id == IN_EAR_ID)
+            .map(|(_, v)| Message::InEar(v == SWITCH_ON)),
         0x4041 => match *p.first()? {
             2 => Some(Message::LowLag(true)),
             1 => Some(Message::LowLag(false)),
@@ -364,7 +381,7 @@ pub fn parse(f: &Frame) -> Option<Message> {
                 .collect();
             Some(Message::Firmware(s))
         }
-        0x400C => {
+        0x401C => {
             let id: String = p.iter().take(8).map(|b| format!("{b:02X}")).collect();
             Some(Message::Model(Model::from_id(&id)))
         }
@@ -630,15 +647,17 @@ mod tests {
         assert_eq!(m(0x401F, &[3]), Some(Message::Eq(Eq::MoreBass)));
         assert_eq!(m(0x401F, &[0x64]), Some(Message::Eq(Eq::Advanced)));
         assert_eq!(m(0x401F, &[42]), None);
-        assert_eq!(m(0x400E, &[1, 1]), Some(Message::InEar(true)));
+        assert_eq!(m(0x400E, &[1, 1, 1]), Some(Message::InEar(true)));
+        assert_eq!(m(0x400E, &[1, 1, 0]), Some(Message::InEar(false)));
+        assert_eq!(m(0x400E, &[1, 2, 1]), None); // no in-ear id
         assert_eq!(m(0x4041, &[2]), Some(Message::LowLag(true)));
         assert_eq!(
             m(0x4042, b"1.0.1.94"),
             Some(Message::Firmware("1.0.1.94".into()))
         );
-        assert_eq!(m(0x400C, &[0xB1, 0x55]), Some(Message::Model(Model::Ear2)));
+        assert_eq!(m(0x401C, &[0xB1, 0x55]), Some(Message::Model(Model::Ear2)));
         assert_eq!(
-            m(0x400C, &[0xB1, 0x70]),
+            m(0x401C, &[0xB1, 0x70]),
             Some(Message::Model(Model::Headphone1))
         );
         assert_eq!(m(0x7777, &[1]), None);
@@ -660,5 +679,119 @@ mod tests {
         assert_eq!(Model::from_name("Ear (2)"), Model::Ear2);
         assert_eq!(Model::from_name("Nothing Headphone (1)"), Model::Headphone1);
         assert_eq!(Model::from_name("other"), Model::Unknown);
+    }
+
+    // ---- fixtures: payloads captured from Nothing Headphone (1), firmware 1.0.1.81 ----
+
+    fn rx(cmd: u16, p: &[u8]) -> Option<Message> {
+        parse(&Frame {
+            cmd,
+            fsn: 0,
+            payload: p.to_vec(),
+        })
+    }
+
+    #[test]
+    fn captured_full_frames_decode() {
+        // Raw RX frame (CRC included) for the in-ear read reply.
+        let raw = [
+            0x55, 0x60, 0x01, 0x0E, 0x40, 0x13, 0x00, 0x06, 0x09, 0x01, 0x00, 0x02, 0x01, 0x07,
+            0x01, 0x09, 0x01, 0x0A, 0x01, 0x0B, 0x00, 0x0E, 0x01, 0x12, 0x01, 0x15, 0x01, 0xA6,
+            0xB3,
+        ];
+        let f = Decoder::default().push(&raw);
+        assert_eq!(f.len(), 1);
+        assert_eq!(parse(&f[0]), Some(Message::InEar(false)));
+    }
+
+    #[test]
+    fn captured_in_ear_list_reads_id_one_not_position() {
+        let list = [
+            0x09, 0x01, 0x00, 0x02, 0x01, 0x07, 0x01, 0x09, 0x01, 0x0A, 0x01, 0x0B, 0x00, 0x0E,
+            0x01, 0x12, 0x01, 0x15, 0x01,
+        ];
+        assert_eq!(rx(0x400E, &list), Some(Message::InEar(false)));
+        let mut on = list;
+        on[2] = 1;
+        assert_eq!(rx(0x400E, &on), Some(Message::InEar(true)));
+        // truncated list must not panic or invent a value
+        assert_eq!(rx(0x400E, &list[..2]), None);
+        assert_eq!(rx(0x400E, &[]), None);
+    }
+
+    #[test]
+    fn captured_anc_replies_and_notifications() {
+        let anc = |m| Some(Message::Anc(m));
+        assert_eq!(rx(0x401E, &[1, 1, 0, 2, 1, 0]), anc(Anc::High));
+        assert_eq!(rx(0x401E, &[1, 2, 0, 2, 2, 0]), anc(Anc::Mid));
+        assert_eq!(rx(0x401E, &[1, 4, 0, 2, 4, 0]), anc(Anc::Adaptive));
+        assert_eq!(rx(0x401E, &[1, 5, 0, 2, 4, 0]), anc(Anc::Off));
+        assert_eq!(rx(0x401E, &[1, 7, 0, 2, 4, 0]), anc(Anc::Transparency));
+        for (p, a) in [
+            ([1, 7, 0], Anc::Transparency),
+            ([1, 1, 0], Anc::High),
+            ([1, 2, 0], Anc::Mid),
+            ([1, 4, 0], Anc::Adaptive),
+            ([1, 5, 0], Anc::Off),
+        ] {
+            assert_eq!(rx(0xE003, &p), anc(a));
+        }
+    }
+
+    #[test]
+    fn captured_misc_replies() {
+        let b = |p: &[u8]| match rx(0x4007, p) {
+            Some(Message::Battery(b)) => b,
+            _ => panic!("not battery"),
+        };
+        assert_eq!(
+            b(&[1, 6, 0x3C]).single,
+            Some(Cell {
+                percent: 60,
+                charging: false
+            })
+        );
+        assert_eq!(
+            rx(0x4042, &[0x31, 0x2E, 0x30, 0x2E, 0x31, 0x2E, 0x38, 0x31]),
+            Some(Message::Firmware("1.0.1.81".into()))
+        );
+        for (p, e) in [
+            (0u8, Eq::Balanced),
+            (1, Eq::Voice),
+            (2, Eq::MoreTreble),
+            (3, Eq::MoreBass),
+        ] {
+            assert_eq!(rx(0x401F, &[p]), Some(Message::Eq(e)));
+        }
+        // 0xC00C is the colour id (`09` on the Headphone (1)); not a model.
+        assert_eq!(rx(0x400C, &[0x09]), None);
+        // write acks and the unidentified 0x4002 event are ignored
+        assert_eq!(rx(0x7004, &[]), None);
+        assert_eq!(rx(0x700F, &[0]), None);
+        assert_eq!(rx(0x4002, &[1, 6, 0]), None);
+    }
+
+    #[test]
+    fn captured_write_frames_match_encoder() {
+        // TX frames from the log, FSN included.
+        assert_eq!(
+            Request::SetAnc(Anc::Transparency).encode(0x0B),
+            [
+                0x55, 0x60, 0x01, 0x0F, 0xF0, 0x03, 0x00, 0x0B, 0x01, 0x07, 0x00, 0xF9, 0xAF
+            ]
+        );
+        assert_eq!(
+            Request::SetEq(Eq::MoreBass).encode(0x23),
+            [
+                0x55, 0x60, 0x01, 0x10, 0xF0, 0x01, 0x00, 0x23, 0x03, 0xC5, 0x03
+            ]
+        );
+        assert_eq!(
+            Request::SetInEar(false).encode(0x07),
+            [
+                0x55, 0x60, 0x01, 0x04, 0xF0, 0x03, 0x00, 0x07, 0x01, 0x01, 0x00, 0xB8, 0xEC
+            ]
+        );
+        assert_eq!(Request::Model.encode(1)[3..5], [0x1C, 0xC0],);
     }
 }

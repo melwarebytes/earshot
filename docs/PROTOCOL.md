@@ -33,31 +33,36 @@ All multi-byte integers are little-endian.
 
 Reads and writes are requests (bit 15 set). A response carries the same id with bit 15 cleared (`0xC007` -> `0x4007`); the decoder ignores bit 15 so both match one table. **O** for the read ids below, **I** for the response form of writes (`0xF0xx` -> `0x70xx` acknowledgement, which we ignore; we re-read instead).
 
-Unsolicited notifications: `0xE001` battery, `0xE003` noise control. Others exist but are not decoded. **O**
+Unsolicited notifications: `0xE001` battery, `0xE003` noise control (payload `[1, mode, 0]`, same mode codes as the write). Device-initiated frames use control `0x0320` and FSN 0 (`0xFF` for the one below). Writes are acknowledged with `0x70xx` (`0xF00F` -> `0x700F` payload `[0]`; `0xF004` / `0xF010` -> empty payload); we ignore the acks and re-read. One more frame was seen, `0x4002` with payload `01 06 00` (twice per session, FSN `0xFF`); meaning unknown, ignored. **O**
 
 | Feature | Read | Write | Payload | Tag |
 |---|---|---|---|---|
-| Model id | `0xC00C` | - | response bytes shown as upper-case hex, e.g. `B1 55` -> `B155` | O (hex form I) |
-| Firmware | `0xC042` | - | response is a UTF-8 string | O |
-| Battery | `0xC007` | - | response / `0xE001`: `[count] ([id, value])*`. id 2 = left, 3 = right, 4 = case, 6 or 7 = single (headset). value bit 7 = charging, bits 0-6 = percent (0-100) | O; single-unit id for Headphone (1) I |
-| Noise control | `0xC01E` | `0xF00F` | write `[1, mode, 0]`. mode: 1 high, 2 mid, 3 low, 4 adaptive, 5 off, 7 transparency. Response / `0xE003`: mode taken from byte 1 (byte 0 if the payload is one byte) | write O; response layout I |
+| Model id | `0xC01C` | - | response bytes shown as upper-case hex, e.g. `B1 55` -> `B155` | I (from app analysis, not yet seen on the wire) |
+| Colour id | `0xC00C` | - | one byte (`09` on the Headphone (1)). Not a model id; ignored | O |
+| Firmware | `0xC042` | - | response is a UTF-8 string (`1.0.1.81`) | O |
+| Battery | `0xC007` | - | response / `0xE001`: `[count] ([id, value])*`. id 2 = left, 3 = right, 4 = case, 6 or 7 = single (headset). value bit 7 = charging, bits 0-6 = percent (0-100). Headphone (1): `01 06 3C` = single unit, 60% | O |
+| Noise control | `0xC01E` | `0xF00F` | write `[1, mode, 0]`. mode: 1 high, 2 mid, 3 low, 4 adaptive, 5 off, 7 transparency. Read reply: `[1, mode, 0, 2, last_nc, 0]`, mode in byte 1; the second triple (id 2) is the last-used noise-cancelling level (1 to 4) and does not change when switching to off or transparency. `0xE003` carries only the first triple | O |
 | EQ preset | `0xC01F` | `0xF010` | write `[preset]`; response byte 0. 0 balanced, 1 voice, 2 more treble, 3 more bass, 4 dirac, 5 simple custom, 6 new voice, 7 new instrument, 0x64 advanced | O |
-| In-ear detection | `0xC00E` | `0xF004` | write `[1, 1, v]`; response: on when byte 1 == 1 | read O; write polarity U |
+| In-ear detection | `0xC00E` | `0xF004` | read reply is a switch list `[count] ([id, value])*`; in-ear detection is id 1. Headphone (1) reply: `09 01 00 02 01 07 01 09 01 0A 01 0B 00 0E 01 12 01 15 01` (9 switches, ids 1 2 7 9 A B E 12 15; only id 1 and id B are 0). Write `[1, 1, v]` (count, id, value); device accepts it (ack `0x7004`). Polarity: we write 1 = on, 0 = off | read O; write accepted O; polarity U |
 | Low latency | `0xC041` | `0xF040` | write `[2]` = on, `[1]` = off; response read the same way | write I; read U |
 
-Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170`. The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first, and the id from `0xC00C` overrides it.
+Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (both from the app's id table, not yet seen on the wire). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first, and the id from `0xC01C` overrides it.
 
 ## Which queries are sent on connect
 
 Model, firmware, battery, noise control, EQ. Plus in-ear detection unless the device is an Ear (2), and low latency unless it is a Headphone (1). Unknown models get both. A feature the device never answers stays hidden (low latency) or at its default (in-ear).
 
+## Hardware log, Nothing Headphone (1), firmware 1.0.1.81
+
+RFCOMM with plain `StreamSocket` works; every request above was answered with a valid CRC. The earlier decoder read byte 1 of the in-ear reply (the id `01`), so it always showed "on". The model reply on `0xC00C` is the colour id, which is why `B170` was never seen.
+
 ## Unverified on hardware
 
-1. RFCOMM service is reachable on both Ear (2) and Headphone (1) with plain `StreamSocket`.
-2. Model id response really is the raw id bytes (`B1 55` / `B1 70`).
-3. Noise control response layout (which byte holds the mode) and which modes each model accepts.
-4. In-ear write polarity (we send 1 = enabled; the other value may be the enabled one).
-5. Low latency read layout and whether Ear (2) or Headphone (1) support it at all.
-6. Battery id used by the single-unit Headphone (1), and whether notifications carry only changed entries (we merge, so either works).
-7. Whether devices verify CRC / FSN, and whether a write needs the read afterwards (we always read back).
-8. Whether any authentication handshake is needed on these models (none is implemented).
+1. RFCOMM service on the Ear (2).
+2. Reply to `0xC01C` (expected `B1 70` on the Headphone (1), `B1 55` on the Ear (2)).
+3. In-ear write polarity (we send 1 = on). The app's own builder looks inverted, so if enabling does not pause playback on removal, swap `SWITCH_ON` in `src/protocol.rs`.
+4. Meaning of switch ids other than 1, and of the `0x4002` event.
+5. Low latency read layout and whether either model supports it.
+6. Whether notifications carry only changed battery entries (we merge, so either works).
+7. Whether devices verify CRC / FSN.
+8. Whether any authentication handshake is needed (none is implemented; none was needed on the Headphone (1)).
