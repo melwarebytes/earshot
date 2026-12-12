@@ -1,0 +1,9 @@
+[package]
+name = "budbar"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+eframe = "0.38.0"
+tray-icon = "0.28.0"

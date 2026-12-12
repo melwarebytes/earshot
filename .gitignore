@@ -1,0 +1,13 @@
+/target
+/re/
+*.apk
+*.apkm
+*.apks
+*.xapk
+*.zip
+*.dex
+*.so
+graphify-out/
+.env
+*.pem
+*.key
