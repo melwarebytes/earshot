@@ -269,8 +269,9 @@ fn pairs(p: &[u8]) -> impl Iterator<Item = (u8, u8)> + '_ {
 
 /// Id of the in-ear detection switch in the `0xC00E` / `0xF004` list.
 const IN_EAR_ID: u8 = 1;
-/// Switch value meaning "on" (matches what we write). Unverified on hardware.
-const SWITCH_ON: u8 = 1;
+/// In-ear detection switch value meaning "enabled". The app's own builder writes
+/// 0 when enabled and the device reports 0 by default; verify with the music-pause test.
+const IN_EAR_ENABLED: u8 = 0;
 
 fn parse_battery(p: &[u8]) -> Battery {
     let mut b = Battery::default();
@@ -322,7 +323,18 @@ impl Request {
             Request::GetEq => (0xC01F, vec![]),
             Request::SetEq(e) => (0xF010, vec![e.code()]),
             Request::GetInEar => (0xC00E, vec![]),
-            Request::SetInEar(on) => (0xF004, vec![1, IN_EAR_ID, if on { SWITCH_ON } else { 0 }]),
+            Request::SetInEar(on) => (
+                0xF004,
+                vec![
+                    1,
+                    IN_EAR_ID,
+                    if on {
+                        IN_EAR_ENABLED
+                    } else {
+                        1 - IN_EAR_ENABLED
+                    },
+                ],
+            ),
             Request::GetLowLag => (0xC041, vec![]),
             Request::SetLowLag(on) => (0xF040, vec![if on { 2 } else { 1 }]),
         };
@@ -367,7 +379,7 @@ pub fn parse(f: &Frame) -> Option<Message> {
         0x401F => Eq::from_code(*p.first()?).map(Message::Eq),
         0x400E => pairs(p)
             .find(|&(id, _)| id == IN_EAR_ID)
-            .map(|(_, v)| Message::InEar(v == SWITCH_ON)),
+            .map(|(_, v)| Message::InEar(v == IN_EAR_ENABLED)),
         0x4041 => match *p.first()? {
             2 => Some(Message::LowLag(true)),
             1 => Some(Message::LowLag(false)),
@@ -647,8 +659,8 @@ mod tests {
         assert_eq!(m(0x401F, &[3]), Some(Message::Eq(Eq::MoreBass)));
         assert_eq!(m(0x401F, &[0x64]), Some(Message::Eq(Eq::Advanced)));
         assert_eq!(m(0x401F, &[42]), None);
-        assert_eq!(m(0x400E, &[1, 1, 1]), Some(Message::InEar(true)));
-        assert_eq!(m(0x400E, &[1, 1, 0]), Some(Message::InEar(false)));
+        assert_eq!(m(0x400E, &[1, 1, 0]), Some(Message::InEar(true)));
+        assert_eq!(m(0x400E, &[1, 1, 1]), Some(Message::InEar(false)));
         assert_eq!(m(0x400E, &[1, 2, 1]), None); // no in-ear id
         assert_eq!(m(0x4041, &[2]), Some(Message::LowLag(true)));
         assert_eq!(
@@ -701,7 +713,7 @@ mod tests {
         ];
         let f = Decoder::default().push(&raw);
         assert_eq!(f.len(), 1);
-        assert_eq!(parse(&f[0]), Some(Message::InEar(false)));
+        assert_eq!(parse(&f[0]), Some(Message::InEar(true)));
     }
 
     #[test]
@@ -710,10 +722,10 @@ mod tests {
             0x09, 0x01, 0x00, 0x02, 0x01, 0x07, 0x01, 0x09, 0x01, 0x0A, 0x01, 0x0B, 0x00, 0x0E,
             0x01, 0x12, 0x01, 0x15, 0x01,
         ];
-        assert_eq!(rx(0x400E, &list), Some(Message::InEar(false)));
-        let mut on = list;
-        on[2] = 1;
-        assert_eq!(rx(0x400E, &on), Some(Message::InEar(true)));
+        assert_eq!(rx(0x400E, &list), Some(Message::InEar(true)));
+        let mut off = list;
+        off[2] = 1;
+        assert_eq!(rx(0x400E, &off), Some(Message::InEar(false)));
         // truncated list must not panic or invent a value
         assert_eq!(rx(0x400E, &list[..2]), None);
         assert_eq!(rx(0x400E, &[]), None);
@@ -787,7 +799,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            Request::SetInEar(false).encode(0x07),
+            Request::SetInEar(true).encode(0x07),
             [
                 0x55, 0x60, 0x01, 0x04, 0xF0, 0x03, 0x00, 0x07, 0x01, 0x01, 0x00, 0xB8, 0xEC
             ]
