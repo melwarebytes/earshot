@@ -448,8 +448,8 @@ fn toggles(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
             out.push(Request::SetInEar(!cur));
         }
     }
-    if let Some(cur) = d.low_lag
-        && d.model.low_lag.visible(true)
+    if d.model.low_lag.visible(d.low_lag.is_some())
+        && let cur = d.low_lag.unwrap_or(false)
         && switch_card(ui, "Low latency", "Less lag for games and video", cur)
     {
         d.low_lag = Some(!cur);

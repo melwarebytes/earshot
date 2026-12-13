@@ -274,10 +274,12 @@ static TABLE: [ModelInfo; 28] = [
     m("B193", &["CMF Buds Neo"], Some(&FULL), NO_EQ, Never, Ask),
     // Speakers: recognised, no commands sent.
     ModelInfo {
+        single: true,
         supported: false,
         ..m("E494", &["CMF Speaker S"], None, NO_EQ, Never, Never)
     },
     ModelInfo {
+        single: true,
         supported: false,
         ..m("E495", &["CMF Speaker M"], None, NO_EQ, Never, Never)
     },

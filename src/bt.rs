@@ -139,6 +139,19 @@ fn init_requests(m: Model) -> Vec<Request> {
     v
 }
 
+/// The model the device itself reports wins; the name is only the fallback.
+fn resolve(by_name: Model, by_id: Option<Model>) -> Model {
+    by_id.filter(|m| m.is_known()).unwrap_or(by_name)
+}
+
+/// Init requests for `m` that have not been sent yet. Empty for unsupported models.
+fn pending(m: Model, sent: &[Request]) -> Vec<Request> {
+    init_requests(m)
+        .into_iter()
+        .filter(|r| !sent.contains(r))
+        .collect()
+}
+
 /// Runs until the link drops; returns the reason.
 fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name: &str) -> String {
     let model = Model::from_name(name);
@@ -161,6 +174,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
 
         let dead = Arc::new(AtomicBool::new(false));
         let (rtx, rdead) = (tx.clone(), dead.clone());
+        let (mtx, model_rx) = mpsc::channel::<Model>();
         let reader_thread = thread::spawn(move || {
             let mut dec = Decoder::default();
             loop {
@@ -184,6 +198,9 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
                         continue;
                     };
                     log_note(&format!("rx cmd=0x{:04X} -> {m:?}", f.cmd));
+                    if let Message::Model(id) = &m {
+                        let _ = mtx.send(*id);
+                    }
                     if rtx.send(Event::Msg(m)).is_err() {
                         break;
                     }
@@ -204,11 +221,32 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
         };
 
         let outcome = (|| {
-            for r in init_requests(model) {
+            // Requests queued before or during the connect belong to an older link.
+            while rx.try_recv().is_ok() {}
+            // Ask who we are first, so a renamed device still gets the right requests.
+            send(Request::Model)?;
+            let mut sent = vec![Request::Model];
+            let id = model_rx.recv_timeout(Duration::from_millis(1500)).ok();
+            let mut cur = resolve(model, id);
+            log_note(&format!("model resolved: {cur:?}"));
+            for r in pending(cur, &sent) {
                 send(r)?;
+                sent.push(r);
             }
             loop {
+                // A different id can still arrive later: ask only for what is new.
+                while let Ok(m) = model_rx.try_recv() {
+                    if m.is_known() && m != cur {
+                        cur = m;
+                        log_note(&format!("model changed: {cur:?}"));
+                        for r in pending(cur, &sent) {
+                            send(r)?;
+                            sent.push(r);
+                        }
+                    }
+                }
                 match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(_) if !cur.supported => {} // unsupported: nothing is ever sent
                     Ok(req) => {
                         send(req)?;
                         if let Some(c) = req.confirm() {
@@ -310,6 +348,41 @@ mod tests {
         assert_eq!(
             init_requests(Model::default()),
             [&head[..], &[R::GetInEar, R::GetLowLag]].concat()
+        );
+    }
+
+    #[test]
+    fn renamed_speaker_gets_nothing_after_model() {
+        // Name is unknown (generic), the id then says E494.
+        let cur = resolve(Model::from_name("My speaker"), Some(Model::from_id("E494")));
+        assert_eq!(cur, Model::from_id("E494"));
+        assert!(pending(cur, &[R::Model]).is_empty());
+    }
+
+    #[test]
+    fn id_after_unknown_name_gives_that_models_set() {
+        let cur = resolve(Model::from_name("My buds"), Some(Model::from_id("B181")));
+        let mut all = vec![R::Model];
+        all.extend(pending(cur, &[R::Model]));
+        let mut want = reqs("B181");
+        all.sort_by_key(|r| format!("{r:?}"));
+        want.sort_by_key(|r| format!("{r:?}"));
+        assert_eq!(all, want);
+        // No id answer: the name decides.
+        assert_eq!(
+            resolve(Model::from_id("B155"), None),
+            Model::from_id("B155")
+        );
+    }
+
+    #[test]
+    fn late_model_change_asks_only_for_the_new() {
+        let sent = init_requests(Model::default());
+        let new = pending(Model::from_id("B155"), &sent);
+        assert!(new.is_empty()); // everything B155 has was already requested
+        assert_eq!(
+            pending(Model::from_id("B170"), &[R::Model]),
+            reqs("B170")[1..]
         );
     }
 

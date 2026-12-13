@@ -43,6 +43,35 @@ pub struct Device {
     pub firmware: Option<String>,
 }
 
+impl Device {
+    /// Switch to a newly identified model and drop any state it cannot show.
+    fn set_model(&mut self, m: Model) {
+        self.model = m;
+        let keep_anc = m.anc.is_some_and(|c| {
+            self.anc.is_some_and(|a| match a {
+                Anc::Transparency => c.transparency,
+                Anc::Off => c.off,
+                a => c.levels.contains(&a),
+            })
+        });
+        if !keep_anc {
+            self.anc = None;
+        }
+        self.last_nc = self
+            .last_nc
+            .filter(|a| m.anc.is_some_and(|c| c.levels.contains(a)));
+        if m.eq.is_empty() {
+            self.eq = None;
+        }
+        if !m.in_ear.asks() {
+            self.in_ear = None;
+        }
+        if !m.low_lag.asks() {
+            self.low_lag = None;
+        }
+    }
+}
+
 struct App {
     events: Receiver<bt::Event>,
     cmds: Sender<protocol::Request>,
@@ -212,7 +241,7 @@ impl App {
                 bt::Event::Msg(m) => {
                     if let Some(d) = &mut self.device {
                         match m {
-                            Message::Model(m) if m.is_known() => d.model = m,
+                            Message::Model(m) if m.is_known() => d.set_model(m),
                             Message::Model(_) => {}
                             Message::Firmware(f) => d.firmware = Some(f),
                             Message::Battery(b) => d.battery.merge(b),
@@ -314,4 +343,31 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| Ok(Box::new(App::new(cc, debug, pinned)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_change_clears_what_the_model_cannot_show() {
+        let mut d = Device {
+            anc: Some(Anc::Mid),
+            last_nc: Some(Anc::Mid),
+            eq: Some(Eq::Balanced),
+            in_ear: Some(true),
+            low_lag: Some(false),
+            ..Device::default()
+        };
+        d.set_model(Model::from_id("B181")); // low and high only
+        assert_eq!((d.anc, d.last_nc), (None, None));
+        assert!(d.eq.is_some() && d.in_ear.is_some() && d.low_lag.is_some());
+        d.anc = Some(Anc::High);
+        d.set_model(Model::from_id("B181"));
+        assert_eq!(d.anc, Some(Anc::High));
+        d.set_model(Model::from_id("B168")); // Dirac: no equaliser
+        assert!(d.eq.is_none());
+        d.set_model(Model::from_id("B174")); // no noise control
+        assert!(d.anc.is_none());
+    }
 }

@@ -76,7 +76,7 @@ Requires a recent stable Rust toolchain on Windows.
 cargo build --release --locked
 ```
 
-The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode).
+The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` (or a model id such as `EARSHOT_DEMO=B181`) shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode).
 
 ## Project docs
 
