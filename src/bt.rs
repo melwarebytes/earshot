@@ -30,7 +30,12 @@ pub enum Event {
 pub struct Link {
     pub events: Receiver<Event>,
     pub cmds: Sender<Request>,
+    /// The link thread; ends once `cmds` is dropped and queued commands are written.
+    pub thread: Option<thread::JoinHandle<()>>,
 }
+
+/// `session` returns this when the UI side is gone: the link thread then exits.
+const UI_CLOSED: &str = "ui closed";
 
 pub fn start(debug: bool) -> Link {
     if debug {
@@ -41,10 +46,14 @@ pub fn start(debug: bool) -> Link {
     let spawned = thread::Builder::new()
         .name("bt".into())
         .spawn(move || run(&etx, &crx));
-    if let Err(e) = spawned {
+    if let Err(e) = &spawned {
         log_note(&format!("cannot start bt thread: {e}"));
     }
-    Link { events, cmds }
+    Link {
+        events,
+        cmds,
+        thread: spawned.ok(),
+    }
 }
 
 fn run(tx: &Sender<Event>, rx: &Receiver<Request>) {
@@ -61,7 +70,8 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Request>) {
             }
         };
         log_note(&format!("disconnected: {reason}"));
-        if tx.send(Event::Disconnected(reason)).is_err() {
+        let ui_gone = reason == UI_CLOSED;
+        if tx.send(Event::Disconnected(reason)).is_err() || ui_gone {
             return;
         }
         backoff = if was_connected {
@@ -117,6 +127,24 @@ fn open(info: &DeviceInformation) -> Result<(StreamSocket, String), String> {
     Ok((sock, name))
 }
 
+/// Settings-page reads, only for what the model is known to support.
+pub fn settings_requests(m: Model) -> Vec<Request> {
+    let mut v = Vec::new();
+    if m.has_dual() {
+        v.push(Request::GetDual);
+    }
+    if !m.codecs().is_empty() {
+        v.push(Request::GetCodec);
+    }
+    if !m.slots().is_empty() {
+        v.push(Request::GetControls);
+    }
+    if m.has_find() {
+        v.push(Request::GetFind);
+    }
+    v
+}
+
 fn init_requests(m: Model) -> Vec<Request> {
     let mut v = vec![
         Request::Model,
@@ -132,6 +160,7 @@ fn init_requests(m: Model) -> Vec<Request> {
     if m != Model::Headphone1 {
         v.push(Request::GetLowLag);
     }
+    v.extend(settings_requests(m));
     v
 }
 
@@ -146,7 +175,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
         })
         .is_err()
     {
-        return "ui closed".into();
+        return UI_CLOSED.into();
     }
     let result = (|| -> Result<(), String> {
         let reader = DataReader::CreateDataReader(&sock.InputStream().map_err(s)?).map_err(s)?;
@@ -189,7 +218,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
         });
 
         let mut fsn = 0u8;
-        let mut send = |req: Request| -> Result<(), String> {
+        let mut send = |req: &Request| -> Result<(), String> {
             fsn = next_fsn(fsn);
             let bytes = req.encode(fsn);
             log_frame("TX", &bytes);
@@ -201,14 +230,14 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
 
         let outcome = (|| {
             for r in init_requests(model) {
-                send(r)?;
+                send(&r)?;
             }
             loop {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(req) => {
-                        send(req)?;
+                        send(&req)?;
                         if let Some(c) = req.confirm() {
-                            send(c)?;
+                            send(&c)?;
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {
@@ -216,7 +245,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
                             return Err("connection closed".to_string());
                         }
                     }
-                    Err(RecvTimeoutError::Disconnected) => return Err("ui closed".to_string()),
+                    Err(RecvTimeoutError::Disconnected) => return Err(UI_CLOSED.to_string()),
                 }
             }
         })();
