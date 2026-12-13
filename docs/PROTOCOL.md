@@ -60,7 +60,7 @@ RFCOMM with plain `StreamSocket` works; every request above was answered with a 
 
 1. RFCOMM service on the Ear (2).
 2. Reply to `0xC01C` (expected `B1 70` on the Headphone (1), `B1 55` on the Ear (2)).
-3. In-ear polarity (0 = enabled, 1 = disabled, taken from the app's code, not yet confirmed on the wire). Test: play music wearing the headphones, enable in-ear detection in budbar, take them off; playback should pause. If not, swap `IN_EAR_ENABLED` in `src/protocol.rs`.
+3. In-ear polarity (0 = enabled, 1 = disabled, taken from the app's code, not yet confirmed on the wire). Test: play music wearing the headphones, enable in-ear detection in Earshot, take them off; playback should pause. If not, swap `IN_EAR_ENABLED` in `src/protocol.rs`.
 4. Meaning of switch ids other than 1, and of the `0x4002` event.
 5. Low latency read layout and whether either model supports it.
 6. Whether notifications carry only changed battery entries (we merge, so either works).

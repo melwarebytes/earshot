@@ -144,8 +144,8 @@ fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
             "Connected".to_owned(),
             OK,
         ),
-        (None, None) => ("budbar", "Connecting\u{2026}".to_owned(), WARN),
-        (None, Some(why)) => ("budbar", format!("No device \u{2014} {why}"), DIM),
+        (None, None) => ("Earshot", "Connecting\u{2026}".to_owned(), WARN),
+        (None, Some(why)) => ("Earshot", format!("No device \u{2014} {why}"), DIM),
     };
     ui.add_space(6.0);
     let r = ui
@@ -506,23 +506,23 @@ pub fn icon(light_taskbar: bool) -> tray_icon::Icon {
     tray_icon::Icon::from_rgba(rgba, N, N).expect("valid icon buffer")
 }
 
-/// Tray tooltip, e.g. "budbar \u{2014} 60%".
+/// Tray tooltip, e.g. "Earshot \u{2014} 60%".
 pub fn tooltip(d: Option<&Device>) -> String {
     let Some(d) = d else {
-        return "budbar".into();
+        return "Earshot".into();
     };
     let b = &d.battery;
     if let Some(c) = b.single {
-        return format!("budbar \u{2014} {}%", c.percent);
+        return format!("Earshot \u{2014} {}%", c.percent);
     }
     let parts: Vec<String> = [("L", b.left), ("R", b.right), ("Case", b.case)]
         .into_iter()
         .filter_map(|(l, c)| c.map(|c| format!("{l} {}%", c.percent)))
         .collect();
     if parts.is_empty() {
-        "budbar".into()
+        "Earshot".into()
     } else {
-        format!("budbar \u{2014} {}", parts.join(" \u{b7} "))
+        format!("Earshot \u{2014} {}", parts.join(" \u{b7} "))
     }
 }
 
@@ -567,12 +567,12 @@ mod tests {
 
     #[test]
     fn tooltip_shapes() {
-        assert_eq!(tooltip(None), "budbar");
+        assert_eq!(tooltip(None), "Earshot");
         let hp = dev(Battery {
             single: cell(60),
             ..Battery::default()
         });
-        assert_eq!(tooltip(Some(&hp)), "budbar \u{2014} 60%");
+        assert_eq!(tooltip(Some(&hp)), "Earshot \u{2014} 60%");
         let buds = dev(Battery {
             left: cell(80),
             case: cell(10),
@@ -580,9 +580,9 @@ mod tests {
         });
         assert_eq!(
             tooltip(Some(&buds)),
-            "budbar \u{2014} L 80% \u{b7} Case 10%"
+            "Earshot \u{2014} L 80% \u{b7} Case 10%"
         );
-        assert_eq!(tooltip(Some(&dev(Battery::default()))), "budbar");
+        assert_eq!(tooltip(Some(&dev(Battery::default()))), "Earshot");
     }
 
     #[test]

@@ -227,7 +227,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
     result.err().unwrap_or_else(|| "closed".into())
 }
 
-// ---- debug log: raw frames as hex in %LOCALAPPDATA%\budbar\budbar-debug.log, ~1 MB cap ----
+// ---- debug log: raw frames as hex in %LOCALAPPDATA%\earshot\earshot-debug.log, ~1 MB cap ----
 
 struct Log {
     file: File,
@@ -238,14 +238,14 @@ static LOG: OnceLock<Mutex<Log>> = OnceLock::new();
 
 fn init_log() {
     let Some(dir) =
-        std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join("budbar"))
+        std::env::var_os("LOCALAPPDATA").map(|d| std::path::Path::new(&d).join("earshot"))
     else {
         return;
     };
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    if let Ok(file) = File::create(dir.join("budbar-debug.log")) {
+    if let Ok(file) = File::create(dir.join("earshot-debug.log")) {
         let _ = LOG.set(Mutex::new(Log { file, size: 0 }));
     }
 }
