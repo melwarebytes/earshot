@@ -351,8 +351,8 @@ pub struct Control {
     pub op: u8,
 }
 
-pub fn op_label(op: u8) -> &'static str {
-    match op {
+pub fn op_label(op: u8) -> String {
+    let s = match op {
         1 => "None",
         2 => "Play / pause",
         8 => "Previous track",
@@ -367,8 +367,11 @@ pub fn op_label(op: u8) -> &'static str {
         27 => "Spatial audio",
         29 => "Mute microphone",
         34 => "EQ preset",
-        _ => "Other",
-    }
+        // phone-brand-only shortcuts: valid on the device, deliberately not offered
+        31..=33 => "Phone shortcut (set in phone app)",
+        _ => return format!("Custom (op {op})"),
+    };
+    s.into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -618,7 +621,9 @@ pub fn parse(f: &Frame) -> Option<Message> {
             Some(Message::Firmware(s))
         }
         0x401C => {
-            let id: String = p.iter().take(8).map(|b| format!("{b:02X}")).collect();
+            // little-endian u16 (`70 B1` -> "B170"), seen on a Headphone (1)
+            let &[lo, hi] = p else { return None };
+            let id = format!("{:04X}", u16::from_le_bytes([lo, hi]));
             Some(Message::Model(Model::from_id(&id)))
         }
         _ => None,
@@ -896,9 +901,9 @@ mod tests {
             m(0x4042, b"1.0.1.94"),
             Some(Message::Firmware("1.0.1.94".into()))
         );
-        assert_eq!(m(0x401C, &[0xB1, 0x55]), Some(Message::Model(Model::Ear2)));
+        assert_eq!(m(0x401C, &[0x55, 0xB1]), Some(Message::Model(Model::Ear2)));
         assert_eq!(
-            m(0x401C, &[0xB1, 0x70]),
+            m(0x401C, &[0x70, 0xB1]),
             Some(Message::Model(Model::Headphone1))
         );
         assert_eq!(m(0x7777, &[1]), None);
@@ -1187,6 +1192,31 @@ mod tests {
         assert_eq!(changed[0].0.op, 34);
         // an operation the slot does not allow is refused
         assert!(with_control(&list, &slots, s, 18).is_none());
+    }
+
+    #[test]
+    fn with_control_keeps_unoffered_op_from_captured_list() {
+        let m = Model::Headphone1;
+        let slots = m.slots();
+        // captured: (6,1,7,22) (6,10,1,32) (6,10,7,11)
+        let list: Vec<Control> = [(1, 7, 22), (10, 1, 32), (10, 7, 11)]
+            .iter()
+            .map(|&(button, gesture, op)| Control {
+                device: 6,
+                button,
+                gesture,
+                op,
+            })
+            .collect();
+        let s = slots
+            .iter()
+            .find(|s| (s.button, s.gesture) == (10, 7))
+            .unwrap();
+        let out = with_control(&list, &slots, s, 1).unwrap();
+        assert!(out.contains(&list[1]));
+        assert_eq!(out[2].op, 1);
+        assert_eq!(op_label(32), "Phone shortcut (set in phone app)");
+        assert_eq!(op_label(99), "Custom (op 99)");
     }
 
     #[test]

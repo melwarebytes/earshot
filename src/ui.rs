@@ -578,7 +578,7 @@ fn controls(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
                     v.widgets.open.corner_radius = CornerRadius::same(12);
                     egui::ComboBox::from_id_salt((s.device, s.button, s.gesture))
                         .width(ui.available_width())
-                        .selected_text(cur.map_or("\u{2026}", op_label))
+                        .selected_text(cur.map_or_else(|| "\u{2026}".to_string(), op_label))
                         .show_ui(ui, |ui| {
                             for &op in s.allowed {
                                 if ui.selectable_label(cur == Some(op), op_label(op)).clicked()
