@@ -30,6 +30,14 @@ Status by device:
 | Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection |
 | Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets |
 
+### Other models
+
+These models are recognised and should work, but they have not been tested on hardware: Ear (1), Ear (stick), Ear, Ear (a), Ear (3), Ear (3a), Ear (open), Ear Note, Headphone (1) Pro, Headphone (a), CMF Buds, Buds 2, Buds 2 Plus, Buds 2a, Buds Pro, Buds Pro 2, Buds Neo, Clip Pro, Headphone Pro and Neckband Pro. Each one only shows the controls it has. Models with a different equaliser (the CMF Dirac ones) show no equaliser yet.
+
+CMF Speaker S and Speaker M are recognised but not supported yet, so Earshot sends them nothing.
+
+If you own one of these, please tell us how it went by [opening an issue](https://github.com/melwarebytes/earshot/issues) (there is a device report template) and say whether it works. If something is broken, report it there as a bug. If you can fix it, a pull request is welcome.
+
 ## Install
 
 1. Pair your device in Windows Settings > Bluetooth & devices first.
@@ -70,7 +78,7 @@ Requires a recent stable Rust toolchain on Windows.
 cargo build --release --locked
 ```
 
-The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode). Add `EARSHOT_DEMO_VIEW=settings` to open the settings page.
+The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` (or a model id such as `EARSHOT_DEMO=B181`) shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode). Add `EARSHOT_DEMO_VIEW=settings` to open the settings page.
 
 ## Project docs
 
