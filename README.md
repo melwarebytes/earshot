@@ -7,6 +7,8 @@ A small Windows tray app for Nothing Ear (2) and Nothing Headphone (1). Click th
   <img src="docs/screenshots/earbuds.png" width="240" alt="Ear (2), left, right and case battery">
   <img src="docs/screenshots/anc-off.png" width="240" alt="Headphone (1), noise control off">
   <img src="docs/screenshots/transparency.png" width="240" alt="Ear (2), transparency mode">
+  <img src="docs/screenshots/settings-headphone.png" width="240" alt="Headphone (1), settings page">
+  <img src="docs/screenshots/settings-earbuds.png" width="240" alt="Ear (2), settings page">
 </p>
 
 The screenshots use built-in demo data, not a real device.
@@ -19,6 +21,7 @@ Earshot is an independent, clean-room project. It is not affiliated with, endors
 - Noise control: off, transparency, noise cancellation, with levels
 - Equaliser presets
 - In-ear / ear detection toggle
+- Settings page (gear icon): dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones
 - Runs from the tray, no window in the taskbar, no network access
 
 Status by device:
@@ -68,7 +71,7 @@ Requires a recent stable Rust toolchain on Windows.
 cargo build --release --locked
 ```
 
-The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode).
+The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode). Add `EARSHOT_DEMO_VIEW=settings` to open the settings page.
 
 ## Project docs
 
