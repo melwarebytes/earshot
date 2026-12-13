@@ -29,7 +29,7 @@ Status by device:
 | Device | Status |
 |---|---|
 | Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection |
-| Ear (2) | Supported by the protocol code but not yet tested on hardware |
+| Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets |
 
 ## Install
 
