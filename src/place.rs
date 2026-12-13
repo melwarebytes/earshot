@@ -61,14 +61,14 @@ fn locate() {
 /// Top-left of a `size` box (physical px) anchored to the work-area corner.
 fn corner(work: [i32; 4], top: bool, left: bool, size: egui::Vec2, margin: f32) -> egui::Pos2 {
     let [l, t, r, b] = work.map(|v| v as f32);
-    egui::pos2(
-        if left {
-            l + margin
-        } else {
-            r - size.x - margin
-        },
-        if top { t + margin } else { b - size.y - margin },
-    )
+    // Never start above/left of the work area, even if the popup is taller than it.
+    let x = if left {
+        l + margin
+    } else {
+        r - size.x - margin
+    };
+    let y = if top { t + margin } else { b - size.y - margin };
+    egui::pos2(x.max(l), y.max(t))
 }
 
 fn apply(ctx: &egui::Context, size: egui::Vec2) {
@@ -109,5 +109,8 @@ mod tests {
         assert_eq!(corner(w, false, false, sz, 12.0), egui::pos2(1568.0, 528.0));
         assert_eq!(corner(w, true, false, sz, 12.0), egui::pos2(1568.0, 12.0));
         assert_eq!(corner(w, false, true, sz, 12.0), egui::pos2(12.0, 528.0));
+        // Taller than the work area: clamp to its top.
+        let tall = egui::vec2(340.0, 2000.0);
+        assert_eq!(corner(w, false, false, tall, 12.0).y, 0.0);
     }
 }

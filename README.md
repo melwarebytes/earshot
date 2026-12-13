@@ -1,8 +1,8 @@
 # budbar
 
-A small Windows tray app for controlling Bluetooth earbuds and headphones (noise control, equalizer, battery) from a popup in the corner of the screen. Written in Rust with egui.
+A small Windows tray app for controlling Bluetooth earbuds and headphones (noise control, equaliser, battery) from a popup in the corner of the screen. Written in Rust with egui.
 
-Intended to work with Nothing Ear (2) and Nothing Headphone (1). Status: working on real hardware (battery, noise control, equalizer, toggles).
+Intended to work with Nothing Ear (2) and Nothing Headphone (1). Status: working on real hardware (battery, noise control, equaliser, toggles).
 
 Click the tray icon to open the popup; Escape or clicking elsewhere hides it. Quit from the tray icon's right-click menu. Segoe UI and Georgia are used from Windows when present; nothing is bundled.
 

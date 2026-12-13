@@ -18,6 +18,8 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// The popup has been focused since it was shown (so a later focus loss means "click outside").
 static HAD_FOCUS: AtomicBool = AtomicBool::new(false);
 /// When the popup last hid itself on focus loss; stops the tray click that caused it from reopening it.
+/// Set by the tray Quit item so the close handler lets the window really close.
+static QUITTING: AtomicBool = AtomicBool::new(false);
 static BLUR_HID: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn just_blur_hid() -> bool {
@@ -100,7 +102,9 @@ impl App {
         let ctx = cc.egui_ctx.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             if e.id == quit_id {
-                std::process::exit(0);
+                // Close the window so the event loop ends and the tray icon is dropped.
+                QUITTING.store(true, Ordering::SeqCst);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if e.id == open_id {
                 set_shown(&ctx, true);
             }
@@ -108,7 +112,7 @@ impl App {
 
         // BUDBAR_DEMO=buds|headphone: canned device for screenshots and layout checks.
         let cell = |percent, charging| Some(Cell { percent, charging });
-        let device = std::env::var("BUDBAR_DEMO").ok().map(|k| {
+        let device = env_value("BUDBAR_DEMO").map(|k| {
             let buds = k == "buds";
             Device {
                 name: if buds {
@@ -134,29 +138,35 @@ impl App {
                 anc: Some(Anc::High),
                 eq: Some(Eq::Balanced),
                 in_ear: Some(true),
-                low_lag: Some(false),
+                low_lag: buds.then_some(false),
                 firmware: Some("1.0.0".into()),
                 ..Device::default()
             }
         });
         let device_is_demo = device.is_some();
-        // Forward bt events through a thread that wakes the UI, so the tray
-        // tooltip stays current while the popup is hidden.
-        let link = bt::start(debug);
-        let (etx, events) = std::sync::mpsc::channel();
-        let wake = cc.egui_ctx.clone();
-        let bt_events = link.events;
-        std::thread::spawn(move || {
-            while let Ok(ev) = bt_events.recv() {
-                if etx.send(ev).is_err() {
-                    break;
+        let (cmds, events) = if device_is_demo {
+            // Demo: no bluetooth link; both channel peers are dropped so sends fail harmlessly.
+            (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1)
+        } else {
+            // Forward bt events through a thread that wakes the UI, so the tray
+            // tooltip stays current while the popup is hidden.
+            let link = bt::start(debug);
+            let (etx, events) = std::sync::mpsc::channel();
+            let wake = cc.egui_ctx.clone();
+            let bt_events = link.events;
+            std::thread::spawn(move || {
+                while let Ok(ev) = bt_events.recv() {
+                    if etx.send(ev).is_err() {
+                        break;
+                    }
+                    wake.request_repaint();
                 }
-                wake.request_repaint();
-            }
-        });
+            });
+            (link.cmds, events)
+        };
         Self {
             events,
-            cmds: link.cmds,
+            cmds,
             device,
             status: None,
             height: 300.0,
@@ -219,6 +229,16 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
+    /// Runs even while the popup is hidden, so state and the tray tooltip stay current.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll();
+        if ctx.input(|i| i.viewport().close_requested()) && !QUITTING.load(Ordering::SeqCst) {
+            // Alt+F4 / system close: hide to the tray; quitting is the tray menu's job.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            set_shown(ctx, false);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if self.first {
@@ -226,12 +246,6 @@ impl eframe::App for App {
             if self.pinned {
                 set_shown(&ctx, true);
             }
-        }
-        self.poll();
-        if ui.input(|i| i.viewport().close_requested()) {
-            // Alt+F4 / system close: hide to the tray; quitting is the tray menu's job.
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            set_shown(&ctx, false);
         }
         if SHOWN.load(Ordering::SeqCst) {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -259,10 +273,17 @@ impl eframe::App for App {
     }
 }
 
+/// Env var value, treating unset, "", "0" and "false" as off.
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !matches!(v.as_str(), "" | "0" | "false"))
+}
+
 fn main() -> eframe::Result {
     let flag = |f: &str| std::env::args().any(|a| a == f);
     let debug = flag("--debug") || std::env::var_os("BUDBAR_DEBUG").is_some();
-    let pinned = flag("--show") || std::env::var_os("BUDBAR_SHOW").is_some();
+    let pinned = flag("--show") || env_value("BUDBAR_SHOW").is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([ui::W, 300.0])
         .with_decorations(false)
