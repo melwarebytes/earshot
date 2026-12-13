@@ -7,8 +7,10 @@ mod ui;
 
 use eframe::egui;
 use protocol::{Anc, Battery, Cell, Eq, Message, Model};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -16,12 +18,12 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 /// The popup has been focused since it was shown (so a later focus loss means "click outside").
 static HAD_FOCUS: AtomicBool = AtomicBool::new(false);
 /// When the popup last hid itself on focus loss; stops the tray click that caused it from reopening it.
-static BLUR_HID_MS: AtomicU64 = AtomicU64::new(0);
+static BLUR_HID: Mutex<Option<Instant>> = Mutex::new(None);
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
+fn just_blur_hid() -> bool {
+    BLUR_HID
+        .lock()
+        .is_ok_and(|t| t.is_some_and(|t| t.elapsed() < Duration::from_millis(300)))
 }
 
 #[derive(Default)]
@@ -39,7 +41,8 @@ pub struct Device {
 }
 
 struct App {
-    link: bt::Link,
+    events: Receiver<bt::Event>,
+    cmds: Sender<protocol::Request>,
     device: Option<Device>,
     /// None until the first disconnect report: shown as "Connecting...".
     status: Option<String>,
@@ -73,7 +76,7 @@ impl App {
         menu.append_items(&[&open, &quit]).expect("menu");
         let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
         let tray = TrayIconBuilder::new()
-            .with_icon(ui::icon())
+            .with_icon(ui::icon(ui::light_taskbar()))
             .with_tooltip("budbar")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -89,8 +92,7 @@ impl App {
             } = e
             {
                 let shown = SHOWN.load(Ordering::SeqCst);
-                let just_hid = now_ms().saturating_sub(BLUR_HID_MS.load(Ordering::SeqCst)) < 300;
-                if shown || !just_hid {
+                if shown || !just_blur_hid() {
                     set_shown(&ctx, !shown);
                 }
             }
@@ -138,8 +140,23 @@ impl App {
             }
         });
         let device_is_demo = device.is_some();
+        // Forward bt events through a thread that wakes the UI, so the tray
+        // tooltip stays current while the popup is hidden.
+        let link = bt::start(debug);
+        let (etx, events) = std::sync::mpsc::channel();
+        let wake = cc.egui_ctx.clone();
+        let bt_events = link.events;
+        std::thread::spawn(move || {
+            while let Ok(ev) = bt_events.recv() {
+                if etx.send(ev).is_err() {
+                    break;
+                }
+                wake.request_repaint();
+            }
+        });
         Self {
-            link: bt::start(debug),
+            events,
+            cmds: link.cmds,
             device,
             status: None,
             height: 300.0,
@@ -152,7 +169,7 @@ impl App {
     }
 
     fn poll(&mut self) {
-        while let Ok(ev) = self.link.events.try_recv() {
+        while let Ok(ev) = self.events.try_recv() {
             if self.demo {
                 continue;
             }
@@ -175,7 +192,12 @@ impl App {
                             Message::Model(_) => {}
                             Message::Firmware(f) => d.firmware = Some(f),
                             Message::Battery(b) => d.battery.merge(b),
-                            Message::Anc(a) => d.anc = Some(a),
+                            Message::Anc(a) => {
+                                d.anc = Some(a);
+                                if ui::is_nc(a) {
+                                    d.last_nc = Some(a);
+                                }
+                            }
                             Message::Eq(e) => d.eq = Some(e),
                             Message::InEar(v) => d.in_ear = Some(v),
                             Message::LowLag(v) => d.low_lag = Some(v),
@@ -206,6 +228,11 @@ impl eframe::App for App {
             }
         }
         self.poll();
+        if ui.input(|i| i.viewport().close_requested()) {
+            // Alt+F4 / system close: hide to the tray; quitting is the tray menu's job.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            set_shown(&ctx, false);
+        }
         if SHOWN.load(Ordering::SeqCst) {
             ctx.request_repaint_after(Duration::from_millis(250));
             let focused = ui.input(|i| i.viewport().focused);
@@ -215,8 +242,8 @@ impl eframe::App for App {
             let blurred = focused == Some(false) && HAD_FOCUS.load(Ordering::SeqCst);
             let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
             if esc || (blurred && !self.pinned) {
-                if blurred {
-                    BLUR_HID_MS.store(now_ms(), Ordering::SeqCst);
+                if blurred && let Ok(mut t) = BLUR_HID.lock() {
+                    *t = Some(Instant::now());
                 }
                 set_shown(&ctx, false);
             }
@@ -227,7 +254,7 @@ impl eframe::App for App {
             place::set_height(&ctx, ui::W, h);
         }
         for r in out {
-            let _ = self.link.cmds.send(r); // bt thread gone: nothing useful to do
+            let _ = self.cmds.send(r); // bt thread gone: nothing useful to do
         }
     }
 }

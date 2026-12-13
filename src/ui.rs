@@ -275,7 +275,7 @@ fn levels(_m: Model) -> [Anc; 4] {
     [Anc::Low, Anc::Mid, Anc::High, Anc::Adaptive]
 }
 
-fn is_nc(a: Anc) -> bool {
+pub fn is_nc(a: Anc) -> bool {
     !matches!(a, Anc::Off | Anc::Transparency)
 }
 
@@ -437,10 +437,10 @@ fn switch_card(ui: &mut Ui, title: &str, desc: &str, on: bool) -> bool {
 
 fn toggles(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     if d.model != Model::Ear2 {
-        let on = !d.in_ear.unwrap_or(false);
-        if switch_card(ui, "Ear detection", "Pause audio when removed", !on) {
-            d.in_ear = Some(on);
-            out.push(Request::SetInEar(on));
+        let cur = d.in_ear.unwrap_or(false);
+        if switch_card(ui, "Ear detection", "Pause audio when removed", cur) {
+            d.in_ear = Some(!cur);
+            out.push(Request::SetInEar(!cur));
         }
     }
     if let Some(cur) = d.low_lag
@@ -469,25 +469,13 @@ pub fn draw(ui: &mut Ui, dev: &mut Option<Device>, status: Option<&str>) -> (Vec
             equalizer(ui, d, &mut out);
             toggles(ui, d, &mut out);
         }
-        ui.add_space(4.0);
-        ui.vertical_centered(|ui| {
-            let q = ui.add(
-                egui::Label::new(RichText::new("Quit").size(11.5).color(DIM)).sense(Sense::click()),
-            );
-            if q.hovered() {
-                ui.painter()
-                    .hline(q.rect.x_range(), q.rect.bottom(), Stroke::new(1.0, DIM));
-            }
-            if q.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                std::process::exit(0);
-            }
-        });
     });
     (out, r.response.rect.height())
 }
 
 /// Neutral headphone glyph, drawn per pixel with a soft edge.
-pub fn icon() -> tray_icon::Icon {
+pub fn icon(light_taskbar: bool) -> tray_icon::Icon {
+    let ink: u8 = if light_taskbar { 32 } else { 235 };
     const N: u32 = 32;
     let rrect = |x: f32, y: f32, (x0, y0, x1, y1, r): (f32, f32, f32, f32, f32)| {
         let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
@@ -512,7 +500,7 @@ pub fn icon() -> tray_icon::Icon {
                 (21.0, 17.0, 27.0, 28.0, 3.0),
             ));
             let a = (0.5 - band.min(cups)).clamp(0.0, 1.0);
-            rgba.extend_from_slice(&[235, 235, 235, (a * 255.0) as u8]);
+            rgba.extend_from_slice(&[ink, ink, ink, (a * 255.0) as u8]);
         }
     }
     tray_icon::Icon::from_rgba(rgba, N, N).expect("valid icon buffer")
@@ -535,5 +523,78 @@ pub fn tooltip(d: Option<&Device>) -> String {
         "budbar".into()
     } else {
         format!("budbar \u{2014} {}", parts.join(" \u{b7} "))
+    }
+}
+
+/// True when Windows draws the taskbar light (so the tray glyph must be dark).
+pub fn light_taskbar() -> bool {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::w;
+    let mut v: u32 = 0;
+    let mut len = size_of::<u32>() as u32;
+    // SAFETY: out-pointers reference live locals of the declared DWORD size.
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut len),
+        )
+    };
+    r.is_ok() && v == 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::Battery;
+
+    fn dev(b: Battery) -> Device {
+        Device {
+            battery: b,
+            ..Device::default()
+        }
+    }
+    fn cell(percent: u8) -> Option<Cell> {
+        Some(Cell {
+            percent,
+            charging: false,
+        })
+    }
+
+    #[test]
+    fn tooltip_shapes() {
+        assert_eq!(tooltip(None), "budbar");
+        let hp = dev(Battery {
+            single: cell(60),
+            ..Battery::default()
+        });
+        assert_eq!(tooltip(Some(&hp)), "budbar \u{2014} 60%");
+        let buds = dev(Battery {
+            left: cell(80),
+            case: cell(10),
+            ..Battery::default()
+        });
+        assert_eq!(
+            tooltip(Some(&buds)),
+            "budbar \u{2014} L 80% \u{b7} Case 10%"
+        );
+        assert_eq!(tooltip(Some(&dev(Battery::default()))), "budbar");
+    }
+
+    #[test]
+    fn nc_classification() {
+        assert!(is_nc(Anc::High) && is_nc(Anc::Adaptive));
+        assert!(!is_nc(Anc::Off) && !is_nc(Anc::Transparency));
+        assert!(levels(Model::Unknown).iter().all(|&a| is_nc(a)));
+    }
+
+    #[test]
+    fn mix_endpoints() {
+        assert_eq!(mix(BTN, TEXT, 0.0), BTN);
+        assert_eq!(mix(BTN, TEXT, 1.0), TEXT);
     }
 }

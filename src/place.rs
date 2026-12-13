@@ -6,6 +6,7 @@ use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 const MARGIN: f32 = 12.0;
@@ -16,6 +17,8 @@ struct State {
     work: [i32; 4],
     top: bool,
     left: bool,
+    /// DPI scale of the monitor the popup will open on.
+    scale: f32,
     height: f32,
 }
 
@@ -23,6 +26,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     work: [0, 0, 1920, 1040],
     top: false,
     left: false,
+    scale: 1.0,
     height: 420.0,
 });
 
@@ -38,36 +42,45 @@ fn locate() {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if !GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
             return;
         }
+        let (mut dx, mut dy) = (96, 96);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
         let (w, m): (RECT, RECT) = (mi.rcWork, mi.rcMonitor);
         if let Ok(mut s) = STATE.lock() {
             s.work = [w.left, w.top, w.right, w.bottom];
             s.top = w.top > m.top;
             s.left = w.left > m.left;
+            s.scale = dx.max(48) as f32 / 96.0;
         }
     }
+}
+
+/// Top-left of a `size` box (physical px) anchored to the work-area corner.
+fn corner(work: [i32; 4], top: bool, left: bool, size: egui::Vec2, margin: f32) -> egui::Pos2 {
+    let [l, t, r, b] = work.map(|v| v as f32);
+    egui::pos2(
+        if left {
+            l + margin
+        } else {
+            r - size.x - margin
+        },
+        if top { t + margin } else { b - size.y - margin },
+    )
 }
 
 fn apply(ctx: &egui::Context, size: egui::Vec2) {
     let Ok(s) = STATE.lock().map(|s| *s) else {
         return;
     };
+    // The popup may open on a monitor with a different DPI than the one it is on now:
+    // anchor using the target monitor's scale, then convert to points with the current one.
     let ppp = ctx.pixels_per_point().max(0.5);
-    let [l, t, r, b] = s.work.map(|v| v as f32 / ppp);
-    let x = if s.left {
-        l + MARGIN
-    } else {
-        r - size.x - MARGIN
-    };
-    let y = if s.top {
-        t + MARGIN
-    } else {
-        b - size.y - MARGIN
-    };
+    let px = corner(s.work, s.top, s.left, size * s.scale, MARGIN * s.scale);
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(px / ppp));
 }
 
 /// Position the popup for a fresh show.
@@ -83,4 +96,18 @@ pub fn set_height(ctx: &egui::Context, width: f32, h: f32) {
         s.height = h;
     }
     apply(ctx, egui::vec2(width, h));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bottom_right_and_other_edges() {
+        let w = [0, 0, 1920, 1040];
+        let sz = egui::vec2(340.0, 500.0);
+        assert_eq!(corner(w, false, false, sz, 12.0), egui::pos2(1568.0, 528.0));
+        assert_eq!(corner(w, true, false, sz, 12.0), egui::pos2(1568.0, 12.0));
+        assert_eq!(corner(w, false, true, sz, 12.0), egui::pos2(12.0, 528.0));
+    }
 }
