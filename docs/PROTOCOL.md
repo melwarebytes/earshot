@@ -86,12 +86,11 @@ RFCOMM with plain `StreamSocket` works; every request above was answered with a 
 
 ## Unverified on hardware
 
-1. RFCOMM service on the Ear (2).
-2. Reply to `0xC01C` (expected `B1 70` on the Headphone (1), `B1 55` on the Ear (2)).
-3. In-ear polarity (0 = enabled, 1 = disabled, taken from the app's code, not yet confirmed on the wire). Test: play music wearing the headphones, enable in-ear detection in Earshot, take them off; playback should pause. If not, swap `IN_EAR_ENABLED` in `src/protocol.rs`.
-4. Meaning of switch ids other than 1.
-5. Low latency read layout and whether either model supports it.
-6. Whether notifications carry only changed battery entries (we merge, so either works).
-7. Whether devices verify CRC / FSN.
-8. Whether any authentication handshake is needed (none is implemented; none was needed on the Headphone (1)).
-9. Settings page: whether a partial gesture write is accepted (we always send the full list), whether the codec write drops the link, whether Ear (2) really offers LHDC only, the ack ids of the new writes, and the polarity of the find-device on/off byte.
+1. Reply to `0xC01C` (expected `B1 70` on the Headphone (1), `B1 55` on the Ear (2)).
+2. In-ear polarity (0 = enabled, 1 = disabled, taken from the app's code, not yet confirmed on the wire). Test: play music wearing the headphones, enable in-ear detection in Earshot, take them off; playback should pause. If not, swap `IN_EAR_ENABLED` in `src/protocol.rs`.
+3. Meaning of switch ids other than 1.
+4. Low latency read layout and whether either model supports it.
+5. Whether notifications carry only changed battery entries (we merge, so either works).
+6. Whether devices verify CRC / FSN.
+7. Whether any authentication handshake is needed (none is implemented; none was needed on the Headphone (1) or the Ear (2)).
+8. Settings page: whether a partial gesture write is accepted (we always send the full list), whether the codec write drops the link, whether Ear (2) really offers LHDC only, the ack ids of the new writes, and the polarity of the find-device on/off byte.

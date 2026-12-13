@@ -7,8 +7,6 @@ A small Windows tray app for Nothing Ear (2) and Nothing Headphone (1). Click th
   <img src="docs/screenshots/earbuds.png" width="240" alt="Ear (2), left, right and case battery">
   <img src="docs/screenshots/anc-off.png" width="240" alt="Headphone (1), noise control off">
   <img src="docs/screenshots/transparency.png" width="240" alt="Ear (2), transparency mode">
-  <img src="docs/screenshots/settings-headphone.png" width="240" alt="Headphone (1), settings page">
-  <img src="docs/screenshots/settings-earbuds.png" width="240" alt="Ear (2), settings page">
 </p>
 
 The screenshots use built-in demo data, not a real device.
@@ -21,15 +19,16 @@ Earshot is an independent, clean-room project. It is not affiliated with, endors
 - Noise control: off, transparency, noise cancellation, with levels
 - Equaliser presets
 - In-ear / ear detection toggle
-- Settings page (gear icon): dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones
 - Runs from the tray, no window in the taskbar, no network access
+
+Coming in the next release (on `main`, not in v0.1.0): a settings page with dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones.
 
 Status by device:
 
 | Device | Status |
 |---|---|
 | Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection |
-| Ear (2) | Supported by the protocol code but not yet tested on hardware |
+| Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets |
 
 ## Install
 
