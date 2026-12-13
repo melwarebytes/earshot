@@ -1,7 +1,7 @@
 //! Popup UI: a few theme consts, tiny custom widgets, and the single `draw` entry point.
 
 use crate::Device;
-use crate::protocol::{Anc, Cell, Codec, Eq, Model, Request, Slot, op_label, with_control};
+use crate::protocol::{Anc, Cell, Codec, Eq, Request, Slot, op_label, with_control};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect,
     RichText, Sense, Shape, Stroke, Ui, vec2,
@@ -148,8 +148,13 @@ fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
             } else {
                 &d.name
             },
-            "Connected".to_owned(),
-            OK,
+            if d.model.supported {
+                "Connected"
+            } else {
+                "Not supported yet"
+            }
+            .to_owned(),
+            if d.model.supported { OK } else { WARN },
         ),
         (None, None) => ("Earshot", "Connecting\u{2026}".to_owned(), WARN),
         (None, Some(RECONNECTING)) => ("Earshot", RECONNECTING.to_owned(), WARN),
@@ -181,7 +186,7 @@ fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
     let Some(d) = d else { return };
     ui.add_space(14.0);
     let b = &d.battery;
-    if d.model == Model::Headphone1 || b.single.is_some() {
+    if d.model.single || b.single.is_some() {
         readout(ui, b.single.or(b.left).or(b.right), 30.0);
         return;
     }
@@ -281,12 +286,6 @@ fn level(ui: &mut Ui, label: &str, on: bool) -> bool {
     r.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// ANC levels the model offers, low to adaptive.
-/// ponytail: both known models take all four; narrow per model if one doesn't.
-fn levels(_m: Model) -> [Anc; 4] {
-    [Anc::Low, Anc::Mid, Anc::High, Anc::Adaptive]
-}
-
 pub fn is_nc(a: Anc) -> bool {
     !matches!(a, Anc::Off | Anc::Transparency)
 }
@@ -301,6 +300,7 @@ fn level_name(a: Anc) -> &'static str {
 }
 
 fn noise(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
+    let Some(caps) = d.model.anc else { return };
     let sub = match d.anc {
         Some(a) if is_nc(a) => format!("On \u{b7} {}", level_name(a)),
         Some(Anc::Transparency) => "Transparency".into(),
@@ -310,33 +310,35 @@ fn noise(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     let mut pick = None;
     card(ui, "Noise cancellation", &sub, |ui| {
         let cur = d.anc;
-        let nc = d.last_nc.unwrap_or(Anc::High);
-        ui.columns(3, |c| {
-            if round_btn(
-                &mut c[0],
-                "Noise cancelling",
-                Glyph::Anc,
-                cur.is_some_and(is_nc),
-            ) {
-                pick = Some(nc);
-            }
-            if round_btn(
-                &mut c[1],
+        let nc = d
+            .last_nc
+            .filter(|a| caps.levels.contains(a))
+            .or_else(|| caps.levels.contains(&Anc::High).then_some(Anc::High))
+            .or(caps.levels.first().copied())
+            .unwrap_or(Anc::High);
+        let mut modes = vec![("Noise cancelling", Glyph::Anc, cur.is_some_and(is_nc), nc)];
+        if caps.transparency {
+            modes.push((
                 "Transparency",
                 Glyph::Open,
                 cur == Some(Anc::Transparency),
-            ) {
-                pick = Some(Anc::Transparency);
-            }
-            if round_btn(&mut c[2], "Off", Glyph::Off, cur == Some(Anc::Off)) {
-                pick = Some(Anc::Off);
+                Anc::Transparency,
+            ));
+        }
+        if caps.off {
+            modes.push(("Off", Glyph::Off, cur == Some(Anc::Off), Anc::Off));
+        }
+        ui.columns(modes.len(), |c| {
+            for (col, &(label, g, on, a)) in c.iter_mut().zip(&modes) {
+                if round_btn(col, label, g, on) {
+                    pick = Some(a);
+                }
             }
         });
-        if cur.is_some_and(is_nc) {
+        if cur.is_some_and(is_nc) && caps.levels.len() > 1 {
             ui.add_space(14.0);
-            let lv = levels(d.model);
-            ui.columns(lv.len(), |c| {
-                for (col, a) in c.iter_mut().zip(lv) {
+            ui.columns(caps.levels.len(), |c| {
+                for (col, &a) in c.iter_mut().zip(caps.levels) {
                     if level(col, level_name(a), cur == Some(a)) {
                         pick = Some(a);
                     }
@@ -371,7 +373,10 @@ fn spaced(p: &Painter, c: Pos2, s: &str, size: f32, color: Color32) {
 }
 
 fn equalizer(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
-    let mut presets = Eq::PICKABLE.to_vec();
+    if d.model.eq.is_empty() {
+        return;
+    }
+    let mut presets = d.model.eq.to_vec();
     if let Some(e) = d.eq
         && !presets.contains(&e)
     {
@@ -451,14 +456,15 @@ fn switch_card(ui: &mut Ui, title: &str, desc: &str, on: bool) -> bool {
 }
 
 fn toggles(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
-    if d.model != Model::Ear2 {
+    if d.model.in_ear.visible(d.in_ear.is_some()) {
         let cur = d.in_ear.unwrap_or(false);
         if switch_card(ui, "Ear detection", "Pause audio when removed", cur) {
             d.in_ear = Some(!cur);
             out.push(Request::SetInEar(!cur));
         }
     }
-    if let Some(cur) = d.low_lag
+    if d.model.low_lag.visible(d.low_lag.is_some())
+        && let cur = d.low_lag.unwrap_or(false)
         && switch_card(ui, "Low latency", "Less lag for games and video", cur)
     {
         d.low_lag = Some(!cur);
@@ -490,7 +496,7 @@ fn icon_btn(ui: &mut Ui, c: Pos2, id: &str, gear: bool) -> bool {
 
 fn dual_card(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     let Some(cur) = d.dual else { return };
-    let desc = if d.model == Model::Ear2 {
+    let desc = if !d.model.single {
         "Earbuds may need a restart to apply"
     } else {
         "Stay connected to two devices"
@@ -532,7 +538,7 @@ fn set_control(d: &mut Device, s: &Slot, op: u8, out: &mut Vec<Request>) {
     let Some(list) = d.controls.as_deref() else {
         return;
     };
-    if let Some(new) = with_control(list, &d.model.slots(), s, op) {
+    if let Some(new) = with_control(list, d.model.slots(), s, op) {
         d.controls = Some(new.clone());
         out.push(Request::SetControls(new));
     }
@@ -544,7 +550,7 @@ fn controls(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     };
     let slots = d.model.slots();
     let mut groups: Vec<&str> = Vec::new();
-    for s in &slots {
+    for s in slots {
         if !groups.contains(&s.group) {
             groups.push(s.group);
         }
@@ -677,12 +683,17 @@ pub fn draw(
         ui.set_width(W - 2.0 * OUTER - 2.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         match dev {
-            Some(d) if *in_settings => {
+            Some(d) if *in_settings && d.model.has_settings() => {
                 let mut back = false;
                 settings(ui, d, &mut back, &mut out);
                 *in_settings = !back;
             }
             _ => {
+                if let Some(d) = dev
+                    && !d.model.has_settings()
+                {
+                    *in_settings = false; // the model changed under an open page
+                }
                 if let Some(d) = dev
                     && d.has_settings()
                 {
@@ -692,7 +703,7 @@ pub fn draw(
                     }
                 }
                 header(ui, dev.as_ref(), status);
-                if let Some(d) = dev {
+                if let Some(d) = dev.as_mut().filter(|d| d.model.supported) {
                     ui.add_space(8.0);
                     noise(ui, d, &mut out);
                     equalizer(ui, d, &mut out);
@@ -820,7 +831,8 @@ mod tests {
     fn nc_classification() {
         assert!(is_nc(Anc::High) && is_nc(Anc::Adaptive));
         assert!(!is_nc(Anc::Off) && !is_nc(Anc::Transparency));
-        assert!(levels(Model::Unknown).iter().all(|&a| is_nc(a)));
+        let caps = crate::protocol::Model::default().anc.unwrap();
+        assert!(caps.levels.iter().all(|&a| is_nc(a)));
     }
 
     #[test]

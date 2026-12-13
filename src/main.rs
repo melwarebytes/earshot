@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bt;
+mod models;
 mod place;
 mod protocol;
 mod ui;
@@ -49,10 +50,50 @@ pub struct Device {
 impl Device {
     /// True once the device answered at least one settings read.
     pub fn has_settings(&self) -> bool {
-        self.dual.is_some()
-            || self.codec.is_some()
-            || self.controls.is_some()
-            || self.find.is_some()
+        self.model.has_settings()
+            && (self.dual.is_some()
+                || self.codec.is_some()
+                || self.controls.is_some()
+                || self.find.is_some())
+    }
+
+    /// Switch to a newly identified model and drop any state it cannot show.
+    fn set_model(&mut self, m: Model) {
+        self.model = m;
+        let keep_anc = m.anc.is_some_and(|c| {
+            self.anc.is_some_and(|a| match a {
+                Anc::Transparency => c.transparency,
+                Anc::Off => c.off,
+                a => c.levels.contains(&a),
+            })
+        });
+        if !keep_anc {
+            self.anc = None;
+        }
+        self.last_nc = self
+            .last_nc
+            .filter(|a| m.anc.is_some_and(|c| c.levels.contains(a)));
+        if m.eq.is_empty() {
+            self.eq = None;
+        }
+        if !m.in_ear.asks() {
+            self.in_ear = None;
+        }
+        if !m.low_lag.asks() {
+            self.low_lag = None;
+        }
+        if !m.has_dual() {
+            self.dual = None;
+        }
+        if self.codec.is_some_and(|c| !m.codecs().contains(&c)) {
+            self.codec = None;
+        }
+        if m.slots().is_empty() {
+            self.controls = None;
+        }
+        if !m.has_find() {
+            self.find = None;
+        }
     }
 }
 
@@ -138,11 +179,15 @@ impl App {
             }
         })));
 
-        // EARSHOT_DEMO=buds|headphone[-off|-transparency|-low|-mid|-adaptive]: canned device for screenshots and layout checks.
+        // EARSHOT_DEMO=<buds|headphone|model id like B181>[-off|-transparency|-low|-mid|-adaptive]: canned device for screenshots and layout checks.
         let cell = |percent, charging| Some(Cell { percent, charging });
         let device = env_value("EARSHOT_DEMO").map(|k| {
             let (kind, mode) = k.split_once('-').unwrap_or((&k, "high"));
-            let buds = kind == "buds";
+            let model = Model::from_id(match kind {
+                "buds" => "B155",
+                "headphone" => "B170",
+                id => id,
+            });
             let anc = match mode {
                 "off" => Anc::Off,
                 "transparency" => Anc::Transparency,
@@ -151,37 +196,40 @@ impl App {
                 "adaptive" => Anc::Adaptive,
                 _ => Anc::High,
             };
-            let model = if buds { Model::Ear2 } else { Model::Headphone1 };
+            let name = match kind {
+                "buds" => "Nothing Ear (2)",
+                "headphone" => "Nothing Headphone (1)",
+                _ => model.names.first().copied().unwrap_or(model.id),
+            };
             Device {
-                name: if buds {
-                    "Nothing Ear (2)"
-                } else {
-                    "Nothing Headphone (1)"
-                }
-                .into(),
+                name: name.into(),
                 model,
-                battery: if buds {
+                battery: if model.single {
+                    Battery {
+                        single: cell(60, true),
+                        ..Battery::default()
+                    }
+                } else {
                     Battery {
                         left: cell(82, false),
                         right: cell(76, false),
                         case: cell(12, true),
                         single: None,
                     }
-                } else {
-                    Battery {
-                        single: cell(60, true),
-                        ..Battery::default()
-                    }
                 },
                 anc: Some(anc),
                 eq: Some(Eq::Balanced),
                 in_ear: Some(true),
-                low_lag: buds.then_some(false),
+                low_lag: model.low_lag.asks().then_some(false),
                 firmware: Some("1.0.0".into()),
-                dual: Some(true),
-                codec: Some(if buds { Codec::Aac } else { Codec::Ldac }),
-                controls: Some(model.default_controls()),
-                find: (!buds).then_some(false),
+                dual: model.has_dual().then_some(true),
+                codec: (!model.codecs().is_empty()).then_some(if model.single {
+                    Codec::Ldac
+                } else {
+                    Codec::Aac
+                }),
+                controls: model.has_settings().then(|| model.default_controls()),
+                find: model.has_find().then_some(false),
                 ..Device::default()
             }
         });
@@ -260,15 +308,7 @@ impl App {
                 bt::Event::Msg(m) => {
                     if let Some(d) = &mut self.device {
                         match m {
-                            Message::Model(m) if m != Model::Unknown => {
-                                // Name did not identify the model: ask for its settings now.
-                                if d.model != m {
-                                    for r in bt::settings_requests(m) {
-                                        let _ = self.cmds.send(r);
-                                    }
-                                }
-                                d.model = m;
-                            }
+                            Message::Model(m) if m.is_known() => d.set_model(m),
                             Message::Model(_) => {}
                             Message::Firmware(f) => d.firmware = Some(f),
                             Message::Battery(b) => d.battery.merge(b),
@@ -421,4 +461,54 @@ fn main() -> eframe::Result {
         },
         Box::new(move |cc| Ok(Box::new(App::new(cc, debug, pinned)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_change_clears_what_the_model_cannot_show() {
+        let mut d = Device {
+            anc: Some(Anc::Mid),
+            last_nc: Some(Anc::Mid),
+            eq: Some(Eq::Balanced),
+            in_ear: Some(true),
+            low_lag: Some(false),
+            ..Device::default()
+        };
+        d.set_model(Model::from_id("B181")); // low and high only
+        assert_eq!((d.anc, d.last_nc), (None, None));
+        assert!(d.eq.is_some() && d.in_ear.is_some() && d.low_lag.is_some());
+        d.anc = Some(Anc::High);
+        d.set_model(Model::from_id("B181"));
+        assert_eq!(d.anc, Some(Anc::High));
+        d.set_model(Model::from_id("B168")); // Dirac: no equaliser
+        assert!(d.eq.is_none());
+        d.set_model(Model::from_id("B174")); // no noise control
+        assert!(d.anc.is_none());
+    }
+
+    #[test]
+    fn model_change_clears_settings_state() {
+        let hp = Model::from_id("B170");
+        let mut d = Device {
+            model: hp,
+            dual: Some(true),
+            codec: Some(Codec::Ldac),
+            controls: Some(hp.default_controls()),
+            find: Some(true),
+            ..Device::default()
+        };
+        assert!(d.has_settings());
+        // Ear (2): keeps dual and controls, loses find; LDAC is not on its list.
+        d.set_model(Model::from_id("B155"));
+        assert!(d.dual.is_some() && d.controls.is_some());
+        assert!((d.codec, d.find) == (None, None));
+        // A model without settings drops them all and hides the gear.
+        d.codec = Some(Codec::Aac);
+        d.set_model(Model::from_id("B181"));
+        assert!(d.dual.is_none() && d.codec.is_none() && d.controls.is_none());
+        assert!(!d.has_settings());
+    }
 }
