@@ -83,6 +83,14 @@ fn apply(ctx: &egui::Context, size: egui::Vec2) {
     ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(px / ppp));
 }
 
+/// Tallest scrollable body (logical points) that still fits the work area under the popup header.
+pub fn max_body() -> f32 {
+    STATE.lock().map_or(560.0, |s| {
+        let h = (s.work[3] - s.work[1]) as f32 / s.scale;
+        (h - 2.0 * MARGIN - 110.0).clamp(240.0, 640.0)
+    })
+}
+
 /// Position the popup for a fresh show.
 pub fn show(ctx: &egui::Context, width: f32) {
     locate();

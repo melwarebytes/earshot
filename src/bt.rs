@@ -132,6 +132,19 @@ fn init_requests(m: Model) -> Vec<Request> {
     if m != Model::Headphone1 {
         v.push(Request::GetLowLag);
     }
+    // Settings-page state, only for models known to support it.
+    if m.has_dual() {
+        v.push(Request::GetDual);
+    }
+    if !m.codecs().is_empty() {
+        v.push(Request::GetCodec);
+    }
+    if !m.slots().is_empty() {
+        v.push(Request::GetControls);
+    }
+    if m.has_find() {
+        v.push(Request::GetFind);
+    }
     v
 }
 
@@ -189,7 +202,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
         });
 
         let mut fsn = 0u8;
-        let mut send = |req: Request| -> Result<(), String> {
+        let mut send = |req: &Request| -> Result<(), String> {
             fsn = next_fsn(fsn);
             let bytes = req.encode(fsn);
             log_frame("TX", &bytes);
@@ -201,14 +214,14 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
 
         let outcome = (|| {
             for r in init_requests(model) {
-                send(r)?;
+                send(&r)?;
             }
             loop {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(req) => {
-                        send(req)?;
+                        send(&req)?;
                         if let Some(c) = req.confirm() {
-                            send(c)?;
+                            send(&c)?;
                         }
                     }
                     Err(RecvTimeoutError::Timeout) => {

@@ -6,7 +6,7 @@ mod protocol;
 mod ui;
 
 use eframe::egui;
-use protocol::{Anc, Battery, Cell, Eq, Message, Model};
+use protocol::{Anc, Battery, Cell, Codec, Control, Eq, Message, Model, Request};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -40,6 +40,10 @@ pub struct Device {
     pub in_ear: Option<bool>,
     pub low_lag: Option<bool>,
     pub firmware: Option<String>,
+    pub dual: Option<bool>,
+    pub codec: Option<Codec>,
+    pub controls: Option<Vec<Control>>,
+    pub find: Option<bool>,
 }
 
 struct App {
@@ -55,7 +59,19 @@ struct App {
     demo: bool,
     first: bool,
     tray: TrayIcon,
+    /// Settings view is open instead of the main view.
+    settings: bool,
+    was_shown: bool,
+    /// Set when a codec switch was sent: the link is expected to drop and return.
+    reconnecting: Option<Instant>,
+    /// When the find-device tone was started from here (auto-stops after a minute).
+    find_since: Option<Instant>,
 }
+
+/// How long a started find-device tone may ring before we stop it.
+const FIND_MAX: Duration = Duration::from_secs(60);
+/// How long after a codec switch a disconnect is reported as "Reconnecting".
+const RECONNECT_WINDOW: Duration = Duration::from_secs(60);
 
 fn set_shown(ctx: &egui::Context, show: bool) {
     SHOWN.store(show, Ordering::SeqCst);
@@ -123,6 +139,7 @@ impl App {
                 "adaptive" => Anc::Adaptive,
                 _ => Anc::High,
             };
+            let model = if buds { Model::Ear2 } else { Model::Headphone1 };
             Device {
                 name: if buds {
                     "Nothing Ear (2)"
@@ -130,7 +147,7 @@ impl App {
                     "Nothing Headphone (1)"
                 }
                 .into(),
-                model: if buds { Model::Ear2 } else { Model::Headphone1 },
+                model,
                 battery: if buds {
                     Battery {
                         left: cell(82, false),
@@ -149,6 +166,10 @@ impl App {
                 in_ear: Some(true),
                 low_lag: buds.then_some(false),
                 firmware: Some("1.0.0".into()),
+                dual: Some(true),
+                codec: Some(if buds { Codec::Aac } else { Codec::Ldac }),
+                controls: Some(model.default_controls()),
+                find: (!buds).then_some(false),
                 ..Device::default()
             }
         });
@@ -184,6 +205,12 @@ impl App {
             demo: device_is_demo,
             first: true,
             tray,
+            // EARSHOT_DEMO_VIEW=settings opens the settings page (for screenshots).
+            settings: device_is_demo
+                && env_value("EARSHOT_DEMO_VIEW").as_deref() == Some("settings"),
+            was_shown: false,
+            reconnecting: None,
+            find_since: None,
         }
     }
 
@@ -194,6 +221,7 @@ impl App {
             }
             match ev {
                 bt::Event::Connected { name, model } => {
+                    self.reconnecting = None;
                     self.device = Some(Device {
                         name,
                         model,
@@ -202,7 +230,15 @@ impl App {
                 }
                 bt::Event::Disconnected(why) => {
                     self.device = None;
-                    self.status = Some(why);
+                    self.find_since = None;
+                    let codec_switch = self
+                        .reconnecting
+                        .is_some_and(|t| t.elapsed() < RECONNECT_WINDOW);
+                    self.status = Some(if codec_switch {
+                        ui::RECONNECTING.into()
+                    } else {
+                        why
+                    });
                 }
                 bt::Event::Msg(m) => {
                     if let Some(d) = &mut self.device {
@@ -220,6 +256,10 @@ impl App {
                             Message::Eq(e) => d.eq = Some(e),
                             Message::InEar(v) => d.in_ear = Some(v),
                             Message::LowLag(v) => d.low_lag = Some(v),
+                            Message::Dual(v) => d.dual = Some(v),
+                            Message::Codec(c) => d.codec = Some(c),
+                            Message::Controls(l) => d.controls = Some(l),
+                            Message::Find(v) => d.find = Some(v),
                         }
                     }
                 }
@@ -246,6 +286,19 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             set_shown(ctx, false);
         }
+        // Closing the popup returns to the main view and silences a running find tone.
+        let shown = SHOWN.load(Ordering::SeqCst);
+        if self.was_shown && !shown {
+            self.settings = false;
+        }
+        self.was_shown = shown;
+        let expired = self.find_since.is_some_and(|t| t.elapsed() > FIND_MAX);
+        if (!shown || expired) && self.find_since.take().is_some() {
+            if let Some(d) = &mut self.device {
+                d.find = Some(false);
+            }
+            let _ = self.cmds.send(Request::SetFind(false));
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -271,12 +324,22 @@ impl eframe::App for App {
                 set_shown(&ctx, false);
             }
         }
-        let (out, h) = ui::draw(ui, &mut self.device, self.status.as_deref());
+        let (out, h) = ui::draw(
+            ui,
+            &mut self.device,
+            self.status.as_deref(),
+            &mut self.settings,
+        );
         if (h - self.height).abs() > 0.5 {
             self.height = h;
             place::set_height(&ctx, ui::W, h);
         }
         for r in out {
+            match &r {
+                Request::SetCodec(_) => self.reconnecting = Some(Instant::now()),
+                Request::SetFind(on) => self.find_since = on.then(Instant::now),
+                _ => {}
+            }
             let _ = self.cmds.send(r); // bt thread gone: nothing useful to do
         }
     }

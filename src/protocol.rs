@@ -234,6 +234,146 @@ impl Model {
             Model::Unknown
         }
     }
+    pub fn has_dual(self) -> bool {
+        self != Model::Unknown
+    }
+    /// Codecs offered on top of the always-available AAC (per model white-list).
+    pub fn codecs(self) -> &'static [Codec] {
+        match self {
+            Model::Headphone1 => &[Codec::Aac, Codec::Ldac],
+            Model::Ear2 => &[Codec::Aac, Codec::Lhdc],
+            Model::Unknown => &[],
+        }
+    }
+    pub fn has_find(self) -> bool {
+        self == Model::Headphone1
+    }
+    /// Writable button slots, in the order the settings page shows them.
+    pub fn slots(self) -> Vec<Slot> {
+        match self {
+            Model::Headphone1 => {
+                const BTN: &[u8] = &[11, 10, 27, 29, 34, 1];
+                let s = |group, name, button, gesture, allowed, default| Slot {
+                    group,
+                    name,
+                    device: 6,
+                    button,
+                    gesture,
+                    allowed,
+                    default,
+                };
+                vec![
+                    s("Button", "Press", 10, 1, BTN, 11),
+                    s("Button", "Press and hold", 10, 7, BTN, 1),
+                    s("Roller", "Press and hold", 1, 7, &[10, 20, 21, 22, 1], 22),
+                ]
+            }
+            Model::Ear2 => {
+                const TRACK: &[u8] = &[8, 9, 11];
+                const HOLD: &[u8] = &[10, 20, 21, 22, 18, 19, 11];
+                const HOLD2: &[u8] = &[10, 20, 21, 22, 18, 19, 11, 1];
+                let mut v = Vec::new();
+                for (name, gesture, allowed, default) in [
+                    ("Double press", 2, TRACK, 9),
+                    ("Triple press", 3, TRACK, 8),
+                    ("Press and hold", 7, HOLD, 22),
+                    ("Double press and hold", 9, HOLD2, 1),
+                ] {
+                    for (device, group) in [(2, "Left bud"), (3, "Right bud")] {
+                        v.push(Slot {
+                            group,
+                            name,
+                            device,
+                            button: 1,
+                            gesture,
+                            allowed,
+                            default,
+                        });
+                    }
+                }
+                v
+            }
+            Model::Unknown => Vec::new(),
+        }
+    }
+    /// Factory gesture list, written as one full set by "Reset to defaults".
+    pub fn default_controls(self) -> Vec<Control> {
+        self.slots()
+            .iter()
+            .map(|s| Control {
+                device: s.device,
+                button: s.button,
+                gesture: s.gesture,
+                op: s.default,
+            })
+            .collect()
+    }
+}
+
+/// One writable (device, button, gesture) entry and the operations it may take.
+/// Operations that only make sense on the maker's own phones are left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Slot {
+    pub group: &'static str,
+    pub name: &'static str,
+    pub device: u8,
+    pub button: u8,
+    pub gesture: u8,
+    pub allowed: &'static [u8],
+    pub default: u8,
+}
+
+/// One gesture assignment as it appears on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Control {
+    pub device: u8,
+    pub button: u8,
+    pub gesture: u8,
+    pub op: u8,
+}
+
+pub fn op_label(op: u8) -> &'static str {
+    match op {
+        1 => "None",
+        2 => "Play / pause",
+        8 => "Previous track",
+        9 => "Next track",
+        10 => "Noise: all modes",
+        11 => "Voice assistant",
+        18 => "Volume up",
+        19 => "Volume down",
+        20 => "Noise: off / ANC",
+        21 => "Noise: off / transp.",
+        22 => "Noise: ANC / transp.",
+        27 => "Spatial audio",
+        29 => "Mute microphone",
+        34 => "EQ preset",
+        _ => "Other",
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Aac,
+    Lhdc,
+    Ldac,
+}
+
+impl Codec {
+    fn code(self) -> u8 {
+        match self {
+            Codec::Aac => 0,
+            Codec::Lhdc => 1,
+            Codec::Ldac => 2,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Codec::Aac => "AAC",
+            Codec::Lhdc => "LHDC",
+            Codec::Ldac => "LDAC",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -299,7 +439,7 @@ fn parse_battery(p: &[u8]) -> Battery {
     b
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Model,
     Firmware,
@@ -312,11 +452,22 @@ pub enum Request {
     SetInEar(bool),
     GetLowLag,
     SetLowLag(bool),
+    GetDual,
+    SetDual(bool),
+    GetCodec,
+    SetCodec(Codec),
+    GetControls,
+    SetControls(Vec<Control>),
+    GetFind,
+    SetFind(bool),
 }
 
+/// Position byte for the find-device command on a single-unit headset.
+const FIND_POS_HEADSET: u8 = 6;
+
 impl Request {
-    pub fn encode(self, fsn: u8) -> Vec<u8> {
-        let (cmd, payload): (u16, Vec<u8>) = match self {
+    pub fn encode(&self, fsn: u8) -> Vec<u8> {
+        let (cmd, payload): (u16, Vec<u8>) = match self.clone() {
             // 0xC01C is the model id; 0xC00C is the colour id (reply is one byte).
             Request::Model => (0xC01C, vec![]),
             Request::Firmware => (0xC042, vec![]),
@@ -340,17 +491,36 @@ impl Request {
             ),
             Request::GetLowLag => (0xC041, vec![]),
             Request::SetLowLag(on) => (0xF040, vec![if on { 2 } else { 1 }]),
+            Request::GetDual => (0xC027, vec![]),
+            Request::SetDual(on) => (0xF01A, vec![u8::from(on)]),
+            Request::GetCodec => (0xC029, vec![]),
+            Request::SetCodec(c) => (0xF01C, vec![c.code()]),
+            Request::GetControls => (0xC018, vec![]),
+            Request::SetControls(list) => {
+                // The count byte is 8 bits; the device never has more than a handful.
+                let list = &list[..list.len().min(usize::from(u8::MAX))];
+                let mut p = vec![list.len() as u8];
+                for c in list {
+                    p.extend_from_slice(&[c.device, c.button, c.gesture, c.op]);
+                }
+                (0xF003, p)
+            }
+            Request::GetFind => (0xC002, vec![]),
+            Request::SetFind(on) => (0xF002, vec![FIND_POS_HEADSET, u8::from(on)]),
         };
         encode(cmd, fsn, &payload)
     }
 
     /// The read to send after a write, to confirm what the device accepted.
-    pub fn confirm(self) -> Option<Request> {
+    pub fn confirm(&self) -> Option<Request> {
         match self {
             Request::SetAnc(_) => Some(Request::GetAnc),
             Request::SetEq(_) => Some(Request::GetEq),
             Request::SetInEar(_) => Some(Request::GetInEar),
             Request::SetLowLag(_) => Some(Request::GetLowLag),
+            Request::SetDual(_) => Some(Request::GetDual),
+            Request::SetCodec(_) => Some(Request::GetCodec),
+            Request::SetControls(_) => Some(Request::GetControls),
             _ => None,
         }
     }
@@ -365,6 +535,11 @@ pub enum Message {
     Eq(Eq),
     InEar(bool),
     LowLag(bool),
+    Dual(bool),
+    Codec(Codec),
+    Controls(Vec<Control>),
+    /// Headset find-ring state (true = ringing).
+    Find(bool),
 }
 
 /// Interpret a frame. Bit 15 is ignored so responses (bit clear) and
@@ -388,6 +563,33 @@ pub fn parse(f: &Frame) -> Option<Message> {
             1 => Some(Message::LowLag(false)),
             _ => None,
         },
+        0x4027 => Some(Message::Dual(p.first() == Some(&1))),
+        // An empty payload means the default codec (AAC).
+        0x4029 => match p.first().copied().unwrap_or(0) {
+            0 => Some(Message::Codec(Codec::Aac)),
+            1 => Some(Message::Codec(Codec::Lhdc)),
+            2 => Some(Message::Codec(Codec::Ldac)),
+            _ => None,
+        },
+        0x4018 => {
+            let (&n, rest) = p.split_first()?;
+            let list: Vec<Control> = rest
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .take(usize::from(n))
+                .map(|c| Control {
+                    device: c[0],
+                    button: c[1],
+                    gesture: c[2],
+                    op: c[3],
+                })
+                .collect();
+            Some(Message::Controls(list))
+        }
+        0x4002 => pairs(p)
+            .find(|&(pos, _)| pos == FIND_POS_HEADSET)
+            .map(|(_, st)| Message::Find(st == 1)),
         0x4042 => {
             let s: String = String::from_utf8_lossy(p)
                 .chars()
@@ -784,10 +986,9 @@ mod tests {
         }
         // 0xC00C is the colour id (`09` on the Headphone (1)); not a model.
         assert_eq!(rx(0x400C, &[0x09]), None);
-        // write acks and the unidentified 0x4002 event are ignored
+        // write acks are ignored (0x4002 is the find-device state, tested separately)
         assert_eq!(rx(0x7004, &[]), None);
         assert_eq!(rx(0x700F, &[0]), None);
-        assert_eq!(rx(0x4002, &[1, 6, 0]), None);
     }
 
     #[test]
@@ -812,5 +1013,133 @@ mod tests {
             ]
         );
         assert_eq!(Request::Model.encode(1)[3..5], [0x1C, 0xC0],);
+    }
+
+    // ---- settings features: fixtures built from the documented layouts ----
+
+    fn payload(r: Request) -> Vec<u8> {
+        Decoder::default().push(&r.encode(1))[0].payload.clone()
+    }
+    fn cmd_of(r: Request) -> u16 {
+        Decoder::default().push(&r.encode(1))[0].cmd
+    }
+    fn hex_bytes(h: &str) -> Vec<u8> {
+        (0..h.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+            .collect()
+    }
+    fn sorted(mut v: Vec<Control>) -> Vec<(u8, u8, u8, u8)> {
+        let mut o: Vec<_> = v
+            .drain(..)
+            .map(|c| (c.device, c.button, c.gesture, c.op))
+            .collect();
+        o.sort_unstable();
+        o
+    }
+
+    #[test]
+    fn settings_requests_encode() {
+        assert_eq!(cmd_of(Request::GetDual), 0xC027);
+        assert_eq!(cmd_of(Request::SetDual(true)), 0xF01A);
+        assert_eq!(payload(Request::SetDual(true)), vec![1]);
+        assert_eq!(payload(Request::SetDual(false)), vec![0]);
+        assert_eq!(cmd_of(Request::GetCodec), 0xC029);
+        assert_eq!(cmd_of(Request::SetCodec(Codec::Ldac)), 0xF01C);
+        assert_eq!(payload(Request::SetCodec(Codec::Aac)), vec![0]);
+        assert_eq!(payload(Request::SetCodec(Codec::Lhdc)), vec![1]);
+        assert_eq!(payload(Request::SetCodec(Codec::Ldac)), vec![2]);
+        assert_eq!(cmd_of(Request::GetControls), 0xC018);
+        assert_eq!(cmd_of(Request::GetFind), 0xC002);
+        assert_eq!(cmd_of(Request::SetFind(true)), 0xF002);
+        assert_eq!(payload(Request::SetFind(true)), vec![6, 1]);
+        assert_eq!(payload(Request::SetFind(false)), vec![6, 0]);
+        assert_eq!(
+            Request::SetCodec(Codec::Ldac).confirm(),
+            Some(Request::GetCodec)
+        );
+        assert_eq!(Request::SetDual(true).confirm(), Some(Request::GetDual));
+        assert_eq!(Request::SetFind(true).confirm(), None);
+    }
+
+    #[test]
+    fn controls_encode_single_entry_and_defaults() {
+        let one = Control {
+            device: 6,
+            button: 10,
+            gesture: 1,
+            op: 34,
+        };
+        let r = Request::SetControls(vec![one]);
+        assert_eq!(cmd_of(r.clone()), 0xF003);
+        assert_eq!(payload(r.clone()), hex_bytes("01060A0122"));
+        assert_eq!(r.confirm(), Some(Request::GetControls));
+        let p = payload(Request::SetControls(Model::Headphone1.default_controls()));
+        assert_eq!((p[0], p.len()), (3, 13));
+        assert_eq!(payload(Request::SetControls(vec![]))[0], 0);
+    }
+
+    #[test]
+    fn default_gestures_headphone_match_decoded_string() {
+        let Some(Message::Controls(want)) = rx(0x4018, &hex_bytes("0306010716060A010B060A0701"))
+        else {
+            panic!("did not decode");
+        };
+        assert_eq!(sorted(Model::Headphone1.default_controls()), sorted(want));
+    }
+
+    #[test]
+    fn default_gestures_ear2_match_decoded_string() {
+        let h = "080201020903010209020103080301030802010716030107160201090103010901";
+        let Some(Message::Controls(want)) = rx(0x4018, &hex_bytes(h)) else {
+            panic!("did not decode");
+        };
+        assert_eq!(want.len(), 8);
+        assert_eq!(sorted(Model::Ear2.default_controls()), sorted(want));
+    }
+
+    #[test]
+    fn slot_defaults_are_allowed_and_unknown_has_none() {
+        for m in [Model::Headphone1, Model::Ear2] {
+            for s in m.slots() {
+                assert!(s.allowed.contains(&s.default), "{} {}", s.group, s.name);
+                assert!(s.allowed.iter().all(|&o| op_label(o) != "Other"));
+            }
+        }
+        assert!(Model::Unknown.slots().is_empty());
+        assert!(Model::Unknown.codecs().is_empty() && !Model::Unknown.has_dual());
+        assert!(Model::Headphone1.has_find() && !Model::Ear2.has_find());
+    }
+
+    #[test]
+    fn settings_replies_decode() {
+        assert_eq!(rx(0x4027, &[1]), Some(Message::Dual(true)));
+        assert_eq!(rx(0x4027, &[0]), Some(Message::Dual(false)));
+        assert_eq!(rx(0x4027, &[]), Some(Message::Dual(false)));
+        assert_eq!(rx(0x4029, &[2]), Some(Message::Codec(Codec::Ldac)));
+        assert_eq!(rx(0x4029, &[1]), Some(Message::Codec(Codec::Lhdc)));
+        assert_eq!(rx(0x4029, &[]), Some(Message::Codec(Codec::Aac)));
+        assert_eq!(rx(0x4029, &[9]), None);
+        // the frame seen from the headset: one entry, position 6, not ringing
+        assert_eq!(rx(0x4002, &[1, 6, 0]), Some(Message::Find(false)));
+        assert_eq!(rx(0x4002, &[1, 6, 1]), Some(Message::Find(true)));
+        assert_eq!(rx(0x4002, &[1, 2, 1]), None);
+        assert_eq!(rx(0x4002, &[]), None);
+    }
+
+    #[test]
+    fn controls_reply_is_bounds_checked() {
+        // count larger than the data: only whole entries are used
+        let Some(Message::Controls(l)) = rx(0x4018, &[3, 6, 10, 1, 11, 6, 1]) else {
+            panic!()
+        };
+        assert_eq!(l.len(), 1);
+        // count smaller than the data: extra bytes ignored
+        let Some(Message::Controls(l)) = rx(0x4018, &[1, 6, 10, 1, 11, 6, 10, 7, 1]) else {
+            panic!()
+        };
+        assert_eq!(l.len(), 1);
+        assert_eq!(rx(0x4018, &[]), None);
+        assert_eq!(rx(0x4018, &[0]), Some(Message::Controls(vec![])));
     }
 }

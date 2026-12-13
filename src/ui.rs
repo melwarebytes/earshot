@@ -1,13 +1,15 @@
 //! Popup UI: a few theme consts, tiny custom widgets, and the single `draw` entry point.
 
 use crate::Device;
-use crate::protocol::{Anc, Cell, Eq, Model, Request};
+use crate::protocol::{Anc, Cell, Codec, Control, Eq, Model, Request, Slot, op_label};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect,
     RichText, Sense, Shape, Stroke, Ui, vec2,
 };
 
 pub const W: f32 = 340.0;
+/// Status shown while the link is expected to drop and return (codec switch).
+pub const RECONNECTING: &str = "Reconnecting\u{2026}";
 const OUTER: f32 = 12.0;
 const BG: Color32 = Color32::BLACK;
 const BORDER: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
@@ -32,6 +34,9 @@ pub fn setup(ctx: &egui::Context) {
     v.panel_fill = Color32::TRANSPARENT;
     v.window_fill = BG;
     v.override_text_color = Some(TEXT);
+    // Monochrome selection (dropdown highlight) instead of egui blue.
+    v.selection.bg_fill = BTN_HOVER;
+    v.selection.stroke = Stroke::NONE;
     ctx.set_visuals(v);
     let mut fonts = egui::FontDefinitions::default();
     let base = fonts.families[&FontFamily::Proportional].clone();
@@ -81,7 +86,9 @@ fn card(ui: &mut Ui, title: &str, sub: &str, body: impl FnOnce(&mut Ui)) {
             ui.set_width(w - 32.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             text(ui, title, 15.0, TEXT);
-            text(ui, sub, 13.0, DIM);
+            if !sub.is_empty() {
+                text(ui, sub, 13.0, DIM);
+            }
             ui.add_space(12.0);
             body(ui);
         });
@@ -145,6 +152,7 @@ fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
             OK,
         ),
         (None, None) => ("Earshot", "Connecting\u{2026}".to_owned(), WARN),
+        (None, Some(RECONNECTING)) => ("Earshot", RECONNECTING.to_owned(), WARN),
         (None, Some(why)) => ("Earshot", format!("No device \u{2014} {why}"), DIM),
     };
     ui.add_space(6.0);
@@ -371,21 +379,7 @@ fn equalizer(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
         for row in presets.chunks(2) {
             ui.columns(2, |c| {
                 for (col, &e) in c.iter_mut().zip(row) {
-                    let (rect, r) =
-                        col.allocate_exact_size(vec2(col.available_width(), 36.0), Sense::click());
-                    let on = d.eq == Some(e);
-                    let t = col.ctx().animate_bool_responsive(r.id, r.hovered());
-                    let fill = if on { ACCENT } else { mix(CHIP, BTN_HOVER, t) };
-                    col.painter()
-                        .rect_filled(rect, CornerRadius::same(18), fill);
-                    spaced(
-                        col.painter(),
-                        rect.center(),
-                        e.label(),
-                        10.5,
-                        if on { Color32::WHITE } else { DIM },
-                    );
-                    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    if chip(col, e.label(), d.eq == Some(e), ACCENT) {
                         d.eq = Some(e);
                         out.push(Request::SetEq(e));
                     }
@@ -393,6 +387,23 @@ fn equalizer(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
             });
         }
     });
+}
+
+/// Rounded pill button; `on` fills it with `accent` (white text), otherwise grey.
+fn chip(ui: &mut Ui, label: &str, on: bool, accent: Color32) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let t = ui.ctx().animate_bool_responsive(r.id, r.hovered());
+    let fill = if on { accent } else { mix(CHIP, BTN_HOVER, t) };
+    ui.painter().rect_filled(rect, CornerRadius::same(18), fill);
+    let fg = if accent == TEXT && on {
+        Color32::BLACK
+    } else if on {
+        Color32::WHITE
+    } else {
+        DIM
+    };
+    spaced(ui.painter(), rect.center(), label, 10.5, fg);
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// Small card: title, grey subtitle and a monochrome switch.
@@ -451,8 +462,208 @@ fn toggles(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     }
 }
 
+/// Round hover target with a drawn glyph (`gear` or back arrow), centred on `c`.
+fn icon_btn(ui: &mut Ui, c: Pos2, id: &str, gear: bool) -> bool {
+    let rect = Rect::from_center_size(c, vec2(32.0, 32.0));
+    let r = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let t = ui.ctx().animate_bool_responsive(r.id, r.hovered());
+    let p = ui.painter();
+    p.circle_filled(c, 16.0, mix(CHIP, BTN_HOVER, t));
+    let st = Stroke::new(1.8, TEXT);
+    if gear {
+        p.circle_stroke(c, 5.0, st);
+        for i in 0..8 {
+            let a = (i as f32 * 45.0).to_radians();
+            let d = vec2(a.sin(), -a.cos());
+            p.line_segment([c + d * 6.5, c + d * 9.0], Stroke::new(2.6, TEXT));
+        }
+    } else {
+        p.line_segment([c + vec2(2.5, -6.0), c + vec2(-3.5, 0.0)], st);
+        p.line_segment([c + vec2(-3.5, 0.0), c + vec2(2.5, 6.0)], st);
+    }
+    r.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+fn dual_card(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
+    let Some(cur) = d.dual else { return };
+    let desc = if d.model == Model::Ear2 {
+        "Earbuds may need a restart to apply"
+    } else {
+        "Stay connected to two devices"
+    };
+    if switch_card(ui, "Dual connection", desc, cur) {
+        d.dual = Some(!cur);
+        out.push(Request::SetDual(!cur));
+    }
+}
+
+fn codec_card(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
+    let (Some(cur), codecs) = (d.codec, d.model.codecs()) else {
+        return;
+    };
+    if codecs.is_empty() {
+        return;
+    }
+    card(ui, "Audio quality", cur.label(), |ui| {
+        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        ui.columns(codecs.len(), |c| {
+            for (col, &k) in c.iter_mut().zip(codecs) {
+                if chip(col, k.label(), cur == k, ACCENT) {
+                    d.codec = Some(k);
+                    out.push(Request::SetCodec(k));
+                }
+            }
+        });
+        let note = if codecs.contains(&Codec::Ldac) {
+            "LDAC: higher quality; may drop briefly while switching; turns off spatial audio."
+        } else {
+            "LHDC only takes effect if your PC also supports it. The connection may drop briefly while switching."
+        };
+        text(ui, note, 12.0, DIM);
+    });
+}
+
+/// Replace (or add) one entry and send the whole list.
+fn set_control(d: &mut Device, s: &Slot, op: u8, out: &mut Vec<Request>) {
+    let mut list = d.controls.clone().unwrap_or_default();
+    let c = Control {
+        device: s.device,
+        button: s.button,
+        gesture: s.gesture,
+        op,
+    };
+    match list
+        .iter_mut()
+        .find(|e| (e.device, e.button, e.gesture) == (s.device, s.button, s.gesture))
+    {
+        Some(e) => *e = c,
+        None => list.push(c),
+    }
+    d.controls = Some(list.clone());
+    out.push(Request::SetControls(list));
+}
+
+fn controls(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
+    let Some(list) = d.controls.clone() else {
+        return;
+    };
+    let slots = d.model.slots();
+    let mut groups: Vec<&str> = Vec::new();
+    for s in &slots {
+        if !groups.contains(&s.group) {
+            groups.push(s.group);
+        }
+    }
+    for g in groups {
+        card(ui, g, "", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for s in slots.iter().filter(|s| s.group == g) {
+                let cur = list
+                    .iter()
+                    .find(|e| (e.device, e.button, e.gesture) == (s.device, s.button, s.gesture))
+                    .map(|e| e.op);
+                ui.horizontal(|ui| {
+                    text(ui, s.name, 13.0, TEXT);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let v = ui.visuals_mut();
+                        v.widgets.inactive.weak_bg_fill = CHIP;
+                        v.widgets.hovered.weak_bg_fill = BTN_HOVER;
+                        v.widgets.active.weak_bg_fill = BTN_HOVER;
+                        v.widgets.open.weak_bg_fill = BTN_HOVER;
+                        v.widgets.inactive.corner_radius = CornerRadius::same(12);
+                        v.widgets.hovered.corner_radius = CornerRadius::same(12);
+                        v.widgets.open.corner_radius = CornerRadius::same(12);
+                        egui::ComboBox::from_id_salt((s.device, s.button, s.gesture))
+                            .width(140.0)
+                            .selected_text(cur.map_or("\u{2026}", op_label))
+                            .show_ui(ui, |ui| {
+                                for &op in s.allowed {
+                                    if ui.selectable_label(cur == Some(op), op_label(op)).clicked()
+                                        && cur != Some(op)
+                                    {
+                                        set_control(d, s, op, out);
+                                    }
+                                }
+                            });
+                    });
+                });
+            }
+        });
+    }
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let color = if r.hovered() { TEXT } else { DIM };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "Reset to defaults",
+        FontId::proportional(12.0),
+        color,
+    );
+    if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+        let def = d.model.default_controls();
+        d.controls = Some(def.clone());
+        out.push(Request::SetControls(def));
+    }
+}
+
+fn find_card(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
+    let Some(on) = d.find else { return };
+    let sub = if on {
+        "Playing"
+    } else {
+        "Make the headphones ring"
+    };
+    card(ui, "Find my device", sub, |ui| {
+        text(
+            ui,
+            "Plays a loud tone \u{2014} take the headphones off first.",
+            12.0,
+            WARN,
+        );
+        ui.add_space(8.0);
+        if chip(ui, if on { "Stop" } else { "Play sound" }, on, TEXT) {
+            d.find = Some(!on);
+            out.push(Request::SetFind(!on));
+        }
+    });
+}
+
+fn settings(ui: &mut Ui, d: &mut Device, back: &mut bool, out: &mut Vec<Request>) {
+    ui.add_space(6.0);
+    let top = ui.cursor().top();
+    let right = ui.max_rect().right();
+    if icon_btn(ui, Pos2::new(right - 16.0, top + 16.0), "back", false) {
+        *back = true;
+    }
+    ui.label(
+        RichText::new("Settings")
+            .font(FontId::new(24.0, serif()))
+            .color(TEXT),
+    );
+    ui.add_space(10.0);
+    // The window is only as tall as its content, so give the scroll area room explicitly.
+    ui.allocate_ui(vec2(ui.available_width(), crate::place::max_body()), |ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                dual_card(ui, d, out);
+                codec_card(ui, d, out);
+                controls(ui, d, out);
+                if d.model.has_find() {
+                    find_card(ui, d, out);
+                }
+            });
+    });
+}
+
 /// Draws the whole popup; returns the requests to send and the window height it needs.
-pub fn draw(ui: &mut Ui, dev: &mut Option<Device>, status: Option<&str>) -> (Vec<Request>, f32) {
+pub fn draw(
+    ui: &mut Ui,
+    dev: &mut Option<Device>,
+    status: Option<&str>,
+    in_settings: &mut bool,
+) -> (Vec<Request>, f32) {
     let mut out = Vec::new();
     let frame = egui::Frame::new()
         .fill(BG)
@@ -462,12 +673,29 @@ pub fn draw(ui: &mut Ui, dev: &mut Option<Device>, status: Option<&str>) -> (Vec
     let r = frame.show(ui, |ui| {
         ui.set_width(W - 2.0 * OUTER - 2.0);
         ui.spacing_mut().item_spacing.y = 6.0;
-        header(ui, dev.as_ref(), status);
-        if let Some(d) = dev {
-            ui.add_space(8.0);
-            noise(ui, d, &mut out);
-            equalizer(ui, d, &mut out);
-            toggles(ui, d, &mut out);
+        match dev {
+            Some(d) if *in_settings => {
+                let mut back = false;
+                settings(ui, d, &mut back, &mut out);
+                *in_settings = !back;
+            }
+            _ => {
+                if let Some(d) = dev
+                    && d.model.has_dual()
+                {
+                    let c = Pos2::new(ui.max_rect().right() - 16.0, ui.cursor().top() + 28.0);
+                    if icon_btn(ui, c, "gear", true) {
+                        *in_settings = true;
+                    }
+                }
+                header(ui, dev.as_ref(), status);
+                if let Some(d) = dev {
+                    ui.add_space(8.0);
+                    noise(ui, d, &mut out);
+                    equalizer(ui, d, &mut out);
+                    toggles(ui, d, &mut out);
+                }
+            }
         }
     });
     (out, r.response.rect.height())
