@@ -1,67 +1,67 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bt;
+mod place;
 mod protocol;
+mod ui;
 
 use eframe::egui;
-use protocol::{Anc, Battery, Cell, Eq, Message, Model, Request};
+use protocol::{Anc, Battery, Cell, Eq, Message, Model};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, Sender};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-const SIZE: egui::Vec2 = egui::vec2(300.0, 340.0);
-/// Gap kept from the screen edges; assumes a standard-height taskbar.
-// ponytail: fixed margin, query the real work area (SPI_GETWORKAREA) if it ever matters.
-const MARGIN: egui::Vec2 = egui::vec2(12.0, 60.0);
-
-/// Used until egui reports the real monitor size.
-const FALLBACK_MONITOR: egui::Vec2 = egui::vec2(1920.0, 1080.0);
-
 static SHOWN: AtomicBool = AtomicBool::new(false);
+/// The popup has been focused since it was shown (so a later focus loss means "click outside").
+static HAD_FOCUS: AtomicBool = AtomicBool::new(false);
+/// When the popup last hid itself on focus loss; stops the tray click that caused it from reopening it.
+/// Set by the tray Quit item so the close handler lets the window really close.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static BLUR_HID: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn just_blur_hid() -> bool {
+    BLUR_HID
+        .lock()
+        .is_ok_and(|t| t.is_some_and(|t| t.elapsed() < Duration::from_millis(300)))
+}
 
 #[derive(Default)]
-struct Device {
-    name: String,
-    model: Model,
-    battery: Battery,
-    anc: Option<Anc>,
-    eq: Option<Eq>,
-    in_ear: Option<bool>,
-    low_lag: Option<bool>,
-    firmware: Option<String>,
+pub struct Device {
+    pub name: String,
+    pub model: Model,
+    pub battery: Battery,
+    pub anc: Option<Anc>,
+    /// Last noise-cancelling level, restored when the user taps "Noise cancelling".
+    pub last_nc: Option<Anc>,
+    pub eq: Option<Eq>,
+    pub in_ear: Option<bool>,
+    pub low_lag: Option<bool>,
+    pub firmware: Option<String>,
 }
 
 struct App {
-    link: bt::Link,
+    events: Receiver<bt::Event>,
+    cmds: Sender<protocol::Request>,
     device: Option<Device>,
-    status: String,
-    _tray: TrayIcon,
+    /// None until the first disconnect report: shown as "Connecting...".
+    status: Option<String>,
+    height: f32,
+    tip: String,
+    /// `--show`: stay open on focus loss (for screenshots).
+    pinned: bool,
+    demo: bool,
+    first: bool,
+    tray: TrayIcon,
 }
 
-fn icon() -> tray_icon::Icon {
-    const N: u32 = 32;
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    for y in 0..N {
-        for x in 0..N {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let inside = dx * dx + dy * dy <= 14.0 * 14.0;
-            rgba.extend_from_slice(&if inside {
-                [90, 170, 255, 255]
-            } else {
-                [0, 0, 0, 0]
-            });
-        }
-    }
-    tray_icon::Icon::from_rgba(rgba, N, N).expect("valid icon buffer")
-}
-
-fn set_shown(ctx: &egui::Context, show: bool, monitor: egui::Vec2) {
+fn set_shown(ctx: &egui::Context, show: bool) {
     SHOWN.store(show, Ordering::SeqCst);
+    HAD_FOCUS.store(false, Ordering::SeqCst);
     if show {
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
-            egui::pos2(monitor.x, monitor.y) - SIZE - MARGIN,
-        ));
+        place::show(ctx, ui::W);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     } else {
@@ -70,15 +70,15 @@ fn set_shown(ctx: &egui::Context, show: bool, monitor: egui::Vec2) {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, debug: bool) -> Self {
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
+    fn new(cc: &eframe::CreationContext<'_>, debug: bool, pinned: bool) -> Self {
+        ui::setup(&cc.egui_ctx);
         let menu = Menu::new();
         let open = MenuItem::new("Open", true, None);
         let quit = MenuItem::new("Quit", true, None);
         menu.append_items(&[&open, &quit]).expect("menu");
         let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
         let tray = TrayIconBuilder::new()
-            .with_icon(icon())
+            .with_icon(ui::icon(ui::light_taskbar()))
             .with_tooltip("budbar")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
@@ -93,65 +93,96 @@ impl App {
                 ..
             } = e
             {
-                let m = ctx
-                    .input(|i| i.viewport().monitor_size)
-                    .unwrap_or(FALLBACK_MONITOR);
-                set_shown(&ctx, !SHOWN.load(Ordering::SeqCst), m);
+                let shown = SHOWN.load(Ordering::SeqCst);
+                if shown || !just_blur_hid() {
+                    set_shown(&ctx, !shown);
+                }
             }
         }));
         let ctx = cc.egui_ctx.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             if e.id == quit_id {
-                std::process::exit(0);
+                // Close the window so the event loop ends and the tray icon is dropped.
+                QUITTING.store(true, Ordering::SeqCst);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if e.id == open_id {
-                let m = ctx
-                    .input(|i| i.viewport().monitor_size)
-                    .unwrap_or(FALLBACK_MONITOR);
-                set_shown(&ctx, true, m);
+                set_shown(&ctx, true);
             }
         })));
 
-        Self {
-            link: bt::start(debug),
-            device: None,
-            status: "Searching for a paired device...".into(),
-            _tray: tray,
-        }
-    }
-}
-
-fn percent(c: Option<Cell>) -> String {
-    match c {
-        Some(c) if c.charging => format!("{}% (charging)", c.percent),
-        Some(c) => format!("{}%", c.percent),
-        None => "--".into(),
-    }
-}
-
-/// Combo box over `options`; returns the new value when the user picks one.
-fn pick<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    id: &str,
-    cur: Option<T>,
-    options: &[T],
-    label: fn(T) -> &'static str,
-) -> Option<T> {
-    let mut chosen = None;
-    egui::ComboBox::from_id_salt(id)
-        .selected_text(cur.map_or("...", label))
-        .show_ui(ui, |ui| {
-            for &o in options {
-                if ui.selectable_label(cur == Some(o), label(o)).clicked() {
-                    chosen = Some(o);
+        // BUDBAR_DEMO=buds|headphone: canned device for screenshots and layout checks.
+        let cell = |percent, charging| Some(Cell { percent, charging });
+        let device = env_value("BUDBAR_DEMO").map(|k| {
+            let buds = k == "buds";
+            Device {
+                name: if buds {
+                    "Nothing Ear (2)"
+                } else {
+                    "Nothing Headphone (1)"
                 }
+                .into(),
+                model: if buds { Model::Ear2 } else { Model::Headphone1 },
+                battery: if buds {
+                    Battery {
+                        left: cell(82, false),
+                        right: cell(76, false),
+                        case: cell(12, true),
+                        single: None,
+                    }
+                } else {
+                    Battery {
+                        single: cell(60, true),
+                        ..Battery::default()
+                    }
+                },
+                anc: Some(Anc::High),
+                eq: Some(Eq::Balanced),
+                in_ear: Some(true),
+                low_lag: buds.then_some(false),
+                firmware: Some("1.0.0".into()),
+                ..Device::default()
             }
         });
-    chosen
-}
+        let device_is_demo = device.is_some();
+        let (cmds, events) = if device_is_demo {
+            // Demo: no bluetooth link; both channel peers are dropped so sends fail harmlessly.
+            (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1)
+        } else {
+            // Forward bt events through a thread that wakes the UI, so the tray
+            // tooltip stays current while the popup is hidden.
+            let link = bt::start(debug);
+            let (etx, events) = std::sync::mpsc::channel();
+            let wake = cc.egui_ctx.clone();
+            let bt_events = link.events;
+            std::thread::spawn(move || {
+                while let Ok(ev) = bt_events.recv() {
+                    if etx.send(ev).is_err() {
+                        break;
+                    }
+                    wake.request_repaint();
+                }
+            });
+            (link.cmds, events)
+        };
+        Self {
+            events,
+            cmds,
+            device,
+            status: None,
+            height: 300.0,
+            tip: "budbar".into(),
+            pinned,
+            demo: device_is_demo,
+            first: true,
+            tray,
+        }
+    }
 
-impl App {
     fn poll(&mut self) {
-        while let Ok(ev) = self.link.events.try_recv() {
+        while let Ok(ev) = self.events.try_recv() {
+            if self.demo {
+                continue;
+            }
             match ev {
                 bt::Event::Connected { name, model } => {
                     self.device = Some(Device {
@@ -162,7 +193,7 @@ impl App {
                 }
                 bt::Event::Disconnected(why) => {
                     self.device = None;
-                    self.status = format!("No device ({why})");
+                    self.status = Some(why);
                 }
                 bt::Event::Msg(m) => {
                     if let Some(d) = &mut self.device {
@@ -171,7 +202,12 @@ impl App {
                             Message::Model(_) => {}
                             Message::Firmware(f) => d.firmware = Some(f),
                             Message::Battery(b) => d.battery.merge(b),
-                            Message::Anc(a) => d.anc = Some(a),
+                            Message::Anc(a) => {
+                                d.anc = Some(a);
+                                if ui::is_nc(a) {
+                                    d.last_nc = Some(a);
+                                }
+                            }
                             Message::Eq(e) => d.eq = Some(e),
                             Message::InEar(v) => d.in_ear = Some(v),
                             Message::LowLag(v) => d.low_lag = Some(v),
@@ -180,108 +216,88 @@ impl App {
                 }
             }
         }
-    }
-
-    fn send(&self, r: Request) {
-        let _ = self.link.cmds.send(r); // bt thread gone: nothing useful to do
+        let tip = ui::tooltip(self.device.as_ref());
+        if tip != self.tip {
+            let _ = self.tray.set_tooltip(Some(&tip)); // cosmetic only
+            self.tip = tip;
+        }
     }
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            let m = ui.input(|i| i.viewport().monitor_size).unwrap_or_default();
-            set_shown(ui.ctx(), false, m);
-        }
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    /// Runs even while the popup is hidden, so state and the tray tooltip stay current.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll();
+        if ctx.input(|i| i.viewport().close_requested()) && !QUITTING.load(Ordering::SeqCst) {
+            // Alt+F4 / system close: hide to the tray; quitting is the tray menu's job.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            set_shown(ctx, false);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.first {
+            self.first = false;
+            if self.pinned {
+                set_shown(&ctx, true);
+            }
+        }
         if SHOWN.load(Ordering::SeqCst) {
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
-        }
-        ui.add_space(8.0);
-        let Some(d) = &mut self.device else {
-            ui.heading("No device");
-            ui.add_space(8.0);
-            ui.label(&self.status);
-            return;
-        };
-        ui.heading(&d.name);
-        if let Some(f) = &d.firmware {
-            ui.weak(format!("Firmware {f}"));
-        }
-        ui.add_space(12.0);
-        let mut out = Vec::new();
-        if d.model == Model::Headphone1 {
-            let b = &d.battery;
-            ui.label("Battery");
-            ui.strong(percent(b.single.or(b.left).or(b.right)));
-        } else {
-            ui.horizontal(|ui| {
-                let b = &d.battery;
-                for (label, c) in [("L", b.left), ("R", b.right), ("Case", b.case)] {
-                    ui.vertical(|ui| {
-                        ui.label(label);
-                        ui.strong(percent(c));
-                    });
-                    ui.add_space(16.0);
+            ctx.request_repaint_after(Duration::from_millis(250));
+            let focused = ui.input(|i| i.viewport().focused);
+            if focused == Some(true) {
+                HAD_FOCUS.store(true, Ordering::SeqCst);
+            }
+            let blurred = focused == Some(false) && HAD_FOCUS.load(Ordering::SeqCst);
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if esc || (blurred && !self.pinned) {
+                if blurred && let Ok(mut t) = BLUR_HID.lock() {
+                    *t = Some(Instant::now());
                 }
-            });
-        }
-        ui.add_space(16.0);
-        ui.label("Noise control");
-        if let Some(a) = pick(ui, "anc", d.anc, &Anc::ALL, Anc::label) {
-            d.anc = Some(a);
-            out.push(Request::SetAnc(a));
-        }
-        ui.add_space(12.0);
-        ui.label("Equalizer");
-        let mut presets = Eq::PICKABLE.to_vec();
-        if let Some(e) = d.eq
-            && !presets.contains(&e)
-        {
-            presets.push(e); // device reports a preset we do not offer: keep it selectable
-        }
-        if let Some(e) = pick(ui, "eq", d.eq, &presets, Eq::label) {
-            d.eq = Some(e);
-            out.push(Request::SetEq(e));
-        }
-        ui.add_space(12.0);
-        let (show_ear, show_lag) = (d.model != Model::Ear2, d.low_lag.is_some());
-        if show_ear {
-            let mut on = d.in_ear.unwrap_or(false);
-            if ui.checkbox(&mut on, "Ear detection").changed() {
-                d.in_ear = Some(on);
-                out.push(Request::SetInEar(on));
+                set_shown(&ctx, false);
             }
         }
-        if show_lag {
-            let mut on = d.low_lag.unwrap_or(false);
-            if ui.checkbox(&mut on, "Low latency").changed() {
-                d.low_lag = Some(on);
-                out.push(Request::SetLowLag(on));
-            }
+        let (out, h) = ui::draw(ui, &mut self.device, self.status.as_deref());
+        if (h - self.height).abs() > 0.5 {
+            self.height = h;
+            place::set_height(&ctx, ui::W, h);
         }
         for r in out {
-            self.send(r);
+            let _ = self.cmds.send(r); // bt thread gone: nothing useful to do
         }
     }
 }
 
+/// Env var value, treating unset, "", "0" and "false" as off.
+fn env_value(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .filter(|v| !matches!(v.as_str(), "" | "0" | "false"))
+}
+
 fn main() -> eframe::Result {
-    let debug =
-        std::env::args().any(|a| a == "--debug") || std::env::var_os("BUDBAR_DEBUG").is_some();
+    let flag = |f: &str| std::env::args().any(|a| a == f);
+    let debug = flag("--debug") || std::env::var_os("BUDBAR_DEBUG").is_some();
+    let pinned = flag("--show") || env_value("BUDBAR_SHOW").is_some();
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size(SIZE)
+        .with_inner_size([ui::W, 300.0])
         .with_decorations(false)
+        .with_transparent(true)
         .with_always_on_top()
         .with_taskbar(false)
         .with_resizable(false)
-        .with_visible(false);
+        .with_visible(pinned);
     eframe::run_native(
         "budbar",
         eframe::NativeOptions {
             viewport,
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(cc, debug)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, debug, pinned)))),
     )
 }
