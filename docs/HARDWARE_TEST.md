@@ -18,7 +18,7 @@ For the human with the devices. Run once per device (Ear (2), then Headphone (1)
 | 3 | Change noise control in the popup | Sound changes; popup shows the accepted mode afterwards (it re-reads) |
 | 4 | Change mode on the device (button / phone app) | Popup updates within a few seconds (notification) |
 | 5 | Change EQ preset | Audible change; popup keeps the chosen preset |
-| 6 | Headphone (1): toggle Ear detection | Pause/resume on taking off the headset matches the checkbox. If it is inverted, note it (write polarity unverified) |
+| 6 | Headphone (1): toggle Ear detection | Pause/resume on taking off the headset matches the switch (polarity confirmed: 1 = enabled) |
 | 7 | Ear (2): Low latency checkbox | Only appears if the device answered the read. Note whether it appears and whether it works |
 | 8 | Switch the device off / out of range | Popup shows "No device (...)", then reconnects on its own within ~30 s of it returning |
 | 9 | Close the app while connected | No crash; device audio unaffected |
