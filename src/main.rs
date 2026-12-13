@@ -46,9 +46,21 @@ pub struct Device {
     pub find: Option<bool>,
 }
 
+impl Device {
+    /// True once the device answered at least one settings read.
+    pub fn has_settings(&self) -> bool {
+        self.dual.is_some()
+            || self.codec.is_some()
+            || self.controls.is_some()
+            || self.find.is_some()
+    }
+}
+
 struct App {
     events: Receiver<bt::Event>,
     cmds: Sender<protocol::Request>,
+    /// The bt thread, joined (bounded) on exit so queued writes reach the device.
+    bt_thread: Option<std::thread::JoinHandle<()>>,
     device: Option<Device>,
     /// None until the first disconnect report: shown as "Connecting...".
     status: Option<String>,
@@ -174,9 +186,13 @@ impl App {
             }
         });
         let device_is_demo = device.is_some();
-        let (cmds, events) = if device_is_demo {
+        let (cmds, events, bt_thread) = if device_is_demo {
             // Demo: no bluetooth link; both channel peers are dropped so sends fail harmlessly.
-            (std::sync::mpsc::channel().0, std::sync::mpsc::channel().1)
+            (
+                std::sync::mpsc::channel().0,
+                std::sync::mpsc::channel().1,
+                None,
+            )
         } else {
             // Forward bt events through a thread that wakes the UI, so the tray
             // tooltip stays current while the popup is hidden.
@@ -192,11 +208,12 @@ impl App {
                     wake.request_repaint();
                 }
             });
-            (link.cmds, events)
+            (link.cmds, events, link.thread)
         };
         Self {
             events,
             cmds,
+            bt_thread,
             device,
             status: None,
             height: 300.0,
@@ -243,7 +260,15 @@ impl App {
                 bt::Event::Msg(m) => {
                     if let Some(d) = &mut self.device {
                         match m {
-                            Message::Model(m) if m != Model::Unknown => d.model = m,
+                            Message::Model(m) if m != Model::Unknown => {
+                                // Name did not identify the model: ask for its settings now.
+                                if d.model != m {
+                                    for r in bt::settings_requests(m) {
+                                        let _ = self.cmds.send(r);
+                                    }
+                                }
+                                d.model = m;
+                            }
                             Message::Model(_) => {}
                             Message::Firmware(f) => d.firmware = Some(f),
                             Message::Battery(b) => d.battery.merge(b),
@@ -257,7 +282,10 @@ impl App {
                             Message::InEar(v) => d.in_ear = Some(v),
                             Message::LowLag(v) => d.low_lag = Some(v),
                             Message::Dual(v) => d.dual = Some(v),
-                            Message::Codec(c) => d.codec = Some(c),
+                            Message::Codec(c) => {
+                                d.codec = Some(c);
+                                self.reconnecting = None;
+                            }
                             Message::Controls(l) => d.controls = Some(l),
                             Message::Find(v) => d.find = Some(v),
                         }
@@ -269,6 +297,25 @@ impl App {
         if tip != self.tip {
             let _ = self.tray.set_tooltip(Some(&tip)); // cosmetic only
             self.tip = tip;
+        }
+    }
+}
+
+impl Drop for App {
+    /// Quit: stop a ringing find tone, then let the bt thread write it out (at most 1 s).
+    fn drop(&mut self) {
+        if self.find_since.take().is_some() {
+            let _ = self.cmds.send(Request::SetFind(false));
+        }
+        // Dropping our sender tells the bt thread to flush what is queued and exit.
+        self.cmds = std::sync::mpsc::channel().0;
+        if let Some(h) = self.bt_thread.take() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = h.join();
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(Duration::from_secs(1));
         }
     }
 }
@@ -293,7 +340,9 @@ impl eframe::App for App {
         }
         self.was_shown = shown;
         let expired = self.find_since.is_some_and(|t| t.elapsed() > FIND_MAX);
-        if (!shown || expired) && self.find_since.take().is_some() {
+        if (!shown || expired || QUITTING.load(Ordering::SeqCst))
+            && self.find_since.take().is_some()
+        {
             if let Some(d) = &mut self.device {
                 d.find = Some(false);
             }

@@ -30,7 +30,12 @@ pub enum Event {
 pub struct Link {
     pub events: Receiver<Event>,
     pub cmds: Sender<Request>,
+    /// The link thread; ends once `cmds` is dropped and queued commands are written.
+    pub thread: Option<thread::JoinHandle<()>>,
 }
+
+/// `session` returns this when the UI side is gone: the link thread then exits.
+const UI_CLOSED: &str = "ui closed";
 
 pub fn start(debug: bool) -> Link {
     if debug {
@@ -41,10 +46,14 @@ pub fn start(debug: bool) -> Link {
     let spawned = thread::Builder::new()
         .name("bt".into())
         .spawn(move || run(&etx, &crx));
-    if let Err(e) = spawned {
+    if let Err(e) = &spawned {
         log_note(&format!("cannot start bt thread: {e}"));
     }
-    Link { events, cmds }
+    Link {
+        events,
+        cmds,
+        thread: spawned.ok(),
+    }
 }
 
 fn run(tx: &Sender<Event>, rx: &Receiver<Request>) {
@@ -61,7 +70,8 @@ fn run(tx: &Sender<Event>, rx: &Receiver<Request>) {
             }
         };
         log_note(&format!("disconnected: {reason}"));
-        if tx.send(Event::Disconnected(reason)).is_err() {
+        let ui_gone = reason == UI_CLOSED;
+        if tx.send(Event::Disconnected(reason)).is_err() || ui_gone {
             return;
         }
         backoff = if was_connected {
@@ -117,22 +127,9 @@ fn open(info: &DeviceInformation) -> Result<(StreamSocket, String), String> {
     Ok((sock, name))
 }
 
-fn init_requests(m: Model) -> Vec<Request> {
-    let mut v = vec![
-        Request::Model,
-        Request::Firmware,
-        Request::Battery,
-        Request::GetAnc,
-        Request::GetEq,
-    ];
-    // Only ask for what the model is known to have; unknown models get both.
-    if m != Model::Ear2 {
-        v.push(Request::GetInEar);
-    }
-    if m != Model::Headphone1 {
-        v.push(Request::GetLowLag);
-    }
-    // Settings-page state, only for models known to support it.
+/// Settings-page reads, only for what the model is known to support.
+pub fn settings_requests(m: Model) -> Vec<Request> {
+    let mut v = Vec::new();
     if m.has_dual() {
         v.push(Request::GetDual);
     }
@@ -148,6 +145,25 @@ fn init_requests(m: Model) -> Vec<Request> {
     v
 }
 
+fn init_requests(m: Model) -> Vec<Request> {
+    let mut v = vec![
+        Request::Model,
+        Request::Firmware,
+        Request::Battery,
+        Request::GetAnc,
+        Request::GetEq,
+    ];
+    // Only ask for what the model is known to have; unknown models get both.
+    if m != Model::Ear2 {
+        v.push(Request::GetInEar);
+    }
+    if m != Model::Headphone1 {
+        v.push(Request::GetLowLag);
+    }
+    v.extend(settings_requests(m));
+    v
+}
+
 /// Runs until the link drops; returns the reason.
 fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name: &str) -> String {
     let model = Model::from_name(name);
@@ -159,7 +175,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
         })
         .is_err()
     {
-        return "ui closed".into();
+        return UI_CLOSED.into();
     }
     let result = (|| -> Result<(), String> {
         let reader = DataReader::CreateDataReader(&sock.InputStream().map_err(s)?).map_err(s)?;
@@ -229,7 +245,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
                             return Err("connection closed".to_string());
                         }
                     }
-                    Err(RecvTimeoutError::Disconnected) => return Err("ui closed".to_string()),
+                    Err(RecvTimeoutError::Disconnected) => return Err(UI_CLOSED.to_string()),
                 }
             }
         })();

@@ -1,7 +1,7 @@
 //! Popup UI: a few theme consts, tiny custom widgets, and the single `draw` entry point.
 
 use crate::Device;
-use crate::protocol::{Anc, Cell, Codec, Control, Eq, Model, Request, Slot, op_label};
+use crate::protocol::{Anc, Cell, Codec, Eq, Model, Request, Slot, op_label, with_control};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Painter, Pos2, Rect,
     RichText, Sense, Shape, Stroke, Ui, vec2,
@@ -159,10 +159,14 @@ fn header(ui: &mut Ui, d: Option<&Device>, status: Option<&str>) {
     let r = ui
         .vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(
-                RichText::new(name)
-                    .font(FontId::new(24.0, serif()))
-                    .color(TEXT),
+            ui.set_max_width(ui.available_width() - 44.0); // keep clear of the gear
+            ui.add(
+                egui::Label::new(
+                    RichText::new(name)
+                        .font(FontId::new(24.0, serif()))
+                        .color(TEXT),
+                )
+                .truncate(),
             );
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
@@ -508,7 +512,7 @@ fn codec_card(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
         ui.columns(codecs.len(), |c| {
             for (col, &k) in c.iter_mut().zip(codecs) {
-                if chip(col, k.label(), cur == k, ACCENT) {
+                if chip(col, k.label(), cur == k, ACCENT) && cur != k {
                     d.codec = Some(k);
                     out.push(Request::SetCodec(k));
                 }
@@ -523,24 +527,15 @@ fn codec_card(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
     });
 }
 
-/// Replace (or add) one entry and send the whole list.
+/// Send the full list with one entry changed (never a partial list).
 fn set_control(d: &mut Device, s: &Slot, op: u8, out: &mut Vec<Request>) {
-    let mut list = d.controls.clone().unwrap_or_default();
-    let c = Control {
-        device: s.device,
-        button: s.button,
-        gesture: s.gesture,
-        op,
+    let Some(list) = d.controls.as_deref() else {
+        return;
     };
-    match list
-        .iter_mut()
-        .find(|e| (e.device, e.button, e.gesture) == (s.device, s.button, s.gesture))
-    {
-        Some(e) => *e = c,
-        None => list.push(c),
+    if let Some(new) = with_control(list, &d.model.slots(), s, op) {
+        d.controls = Some(new.clone());
+        out.push(Request::SetControls(new));
     }
-    d.controls = Some(list.clone());
-    out.push(Request::SetControls(list));
 }
 
 fn controls(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
@@ -554,40 +549,48 @@ fn controls(ui: &mut Ui, d: &mut Device, out: &mut Vec<Request>) {
             groups.push(s.group);
         }
     }
+    let complete = slots.iter().all(|s| {
+        list.iter()
+            .any(|e| (e.device, e.button, e.gesture) == (s.device, s.button, s.gesture))
+    });
+    if !complete {
+        text(ui, "Couldn't read current controls", 12.0, WARN);
+    }
     for g in groups {
         card(ui, g, "", |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            for s in slots.iter().filter(|s| s.group == g) {
-                let cur = list
-                    .iter()
-                    .find(|e| (e.device, e.button, e.gesture) == (s.device, s.button, s.gesture))
-                    .map(|e| e.op);
-                ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.add_enabled_ui(complete, |ui| {
+                for s in slots.iter().filter(|s| s.group == g) {
+                    let cur = list
+                        .iter()
+                        .find(|e| {
+                            (e.device, e.button, e.gesture) == (s.device, s.button, s.gesture)
+                        })
+                        .map(|e| e.op);
                     text(ui, s.name, 13.0, TEXT);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let v = ui.visuals_mut();
-                        v.widgets.inactive.weak_bg_fill = CHIP;
-                        v.widgets.hovered.weak_bg_fill = BTN_HOVER;
-                        v.widgets.active.weak_bg_fill = BTN_HOVER;
-                        v.widgets.open.weak_bg_fill = BTN_HOVER;
-                        v.widgets.inactive.corner_radius = CornerRadius::same(12);
-                        v.widgets.hovered.corner_radius = CornerRadius::same(12);
-                        v.widgets.open.corner_radius = CornerRadius::same(12);
-                        egui::ComboBox::from_id_salt((s.device, s.button, s.gesture))
-                            .width(140.0)
-                            .selected_text(cur.map_or("\u{2026}", op_label))
-                            .show_ui(ui, |ui| {
-                                for &op in s.allowed {
-                                    if ui.selectable_label(cur == Some(op), op_label(op)).clicked()
-                                        && cur != Some(op)
-                                    {
-                                        set_control(d, s, op, out);
-                                    }
+                    let v = ui.visuals_mut();
+                    v.widgets.inactive.weak_bg_fill = CHIP;
+                    v.widgets.hovered.weak_bg_fill = BTN_HOVER;
+                    v.widgets.active.weak_bg_fill = BTN_HOVER;
+                    v.widgets.open.weak_bg_fill = BTN_HOVER;
+                    v.widgets.inactive.corner_radius = CornerRadius::same(12);
+                    v.widgets.hovered.corner_radius = CornerRadius::same(12);
+                    v.widgets.open.corner_radius = CornerRadius::same(12);
+                    egui::ComboBox::from_id_salt((s.device, s.button, s.gesture))
+                        .width(ui.available_width())
+                        .selected_text(cur.map_or("\u{2026}", op_label))
+                        .show_ui(ui, |ui| {
+                            for &op in s.allowed {
+                                if ui.selectable_label(cur == Some(op), op_label(op)).clicked()
+                                    && cur != Some(op)
+                                {
+                                    set_control(d, s, op, out);
                                 }
-                            });
-                    });
-                });
-            }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+            });
         });
     }
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
@@ -681,7 +684,7 @@ pub fn draw(
             }
             _ => {
                 if let Some(d) = dev
-                    && d.model.has_dual()
+                    && d.has_settings()
                 {
                     let c = Pos2::new(ui.max_rect().right() - 16.0, ui.cursor().top() + 28.0);
                     if icon_btn(ui, c, "gear", true) {

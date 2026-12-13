@@ -323,6 +323,25 @@ pub struct Slot {
     pub default: u8,
 }
 
+/// The full list to write after changing one slot: the last-read list with that entry
+/// replaced and every other entry (including fixed ones) kept. `None` unless the list
+/// holds every writable slot of the model, so a partial list is never written.
+pub fn with_control(list: &[Control], slots: &[Slot], s: &Slot, op: u8) -> Option<Vec<Control>> {
+    let key = |c: &Control| (c.device, c.button, c.gesture);
+    let complete = slots.iter().all(|t| {
+        list.iter()
+            .any(|c| key(c) == (t.device, t.button, t.gesture))
+    });
+    if !complete || !s.allowed.contains(&op) {
+        return None;
+    }
+    let mut out = list.to_vec();
+    out.iter_mut()
+        .find(|c| key(c) == (s.device, s.button, s.gesture))?
+        .op = op;
+    Some(out)
+}
+
 /// One gesture assignment as it appears on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Control {
@@ -338,13 +357,13 @@ pub fn op_label(op: u8) -> &'static str {
         2 => "Play / pause",
         8 => "Previous track",
         9 => "Next track",
-        10 => "Noise: all modes",
+        10 => "Noise: Off / ANC / Transparency",
         11 => "Voice assistant",
         18 => "Volume up",
         19 => "Volume down",
-        20 => "Noise: off / ANC",
-        21 => "Noise: off / transp.",
-        22 => "Noise: ANC / transp.",
+        20 => "Noise: Off / ANC",
+        21 => "Noise: Off / Transparency",
+        22 => "Noise: ANC / Transparency",
         27 => "Spatial audio",
         29 => "Mute microphone",
         34 => "EQ preset",
@@ -761,7 +780,8 @@ mod tests {
     fn random_payloads_never_panic_in_parse() {
         let mut s = 7u64;
         let cmds = [
-            0x4007, 0x6001, 0x401E, 0x6003, 0x401F, 0x400E, 0x4041, 0x4042, 0x400C, 0xC007,
+            0x4007, 0x6001, 0x401E, 0x6003, 0x401F, 0x400E, 0x4041, 0x4042, 0x400C, 0xC007, 0x4027,
+            0x4029, 0x4018, 0x4002,
         ];
         for _ in 0..2000 {
             let n = (lcg(&mut s) % 12) as usize;
@@ -1141,5 +1161,45 @@ mod tests {
         assert_eq!(l.len(), 1);
         assert_eq!(rx(0x4018, &[]), None);
         assert_eq!(rx(0x4018, &[0]), Some(Message::Controls(vec![])));
+    }
+
+    #[test]
+    fn with_control_edits_one_and_keeps_the_rest() {
+        let m = Model::Headphone1;
+        let slots = m.slots();
+        let fixed = Control {
+            device: 6,
+            button: 1,
+            gesture: 1,
+            op: 2,
+        };
+        let mut list = m.default_controls();
+        list.push(fixed);
+        let s = slots
+            .iter()
+            .find(|s| (s.button, s.gesture) == (10, 1))
+            .unwrap();
+        let out = with_control(&list, &slots, s, 34).unwrap();
+        assert_eq!(out.len(), list.len());
+        assert!(out.contains(&fixed));
+        let changed: Vec<_> = out.iter().zip(&list).filter(|(a, b)| a != b).collect();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0.op, 34);
+        // an operation the slot does not allow is refused
+        assert!(with_control(&list, &slots, s, 18).is_none());
+    }
+
+    #[test]
+    fn with_control_refuses_empty_or_incomplete_lists() {
+        for m in [Model::Headphone1, Model::Ear2] {
+            let slots = m.slots();
+            let s = &slots[0];
+            let op = s.allowed[0];
+            assert!(with_control(&[], &slots, s, op).is_none());
+            let mut part = m.default_controls();
+            part.pop();
+            assert!(with_control(&part, &slots, s, op).is_none());
+            assert!(with_control(&m.default_controls(), &slots, s, op).is_some());
+        }
     }
 }
