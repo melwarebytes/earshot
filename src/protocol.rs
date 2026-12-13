@@ -371,7 +371,9 @@ pub fn parse(f: &Frame) -> Option<Message> {
             Some(Message::Firmware(s))
         }
         0x401C => {
-            let id: String = p.iter().take(8).map(|b| format!("{b:02X}")).collect();
+            // little-endian u16 (`70 B1` -> "B170"), seen on a Headphone (1)
+            let &[lo, hi, ..] = p else { return None };
+            let id = format!("{:04X}", u16::from_le_bytes([lo, hi]));
             Some(Message::Model(Model::from_id(&id)))
         }
         _ => None,
@@ -648,14 +650,17 @@ mod tests {
             m(0x4042, b"1.0.1.94"),
             Some(Message::Firmware("1.0.1.94".into()))
         );
-        assert_eq!(
-            m(0x401C, &[0xB1, 0x55]),
-            Some(Message::Model(Model::from_id("B155")))
-        );
-        assert_eq!(
-            m(0x401C, &[0xB1, 0x70]),
-            Some(Message::Model(Model::from_id("B170")))
-        );
+        for (bytes, id) in [
+            ([0x55, 0xB1], "B155"),
+            ([0x70, 0xB1], "B170"),
+            ([0x81, 0xB1], "B181"),
+        ] {
+            assert_eq!(m(0x401C, &bytes), Some(Message::Model(Model::from_id(id))));
+            assert!(Model::from_id(id).is_known());
+        }
+        // Too short: no panic, no model.
+        assert_eq!(m(0x401C, &[]), None);
+        assert_eq!(m(0x401C, &[0x70]), None);
         assert_eq!(m(0x7777, &[1]), None);
     }
 
