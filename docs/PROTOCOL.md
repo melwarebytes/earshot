@@ -17,17 +17,17 @@ All multi-byte integers are little-endian.
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | start byte `0x55` |
-| 1 | 2 | control. We send `0x0160`. Bit 5 (`0x20`) set = a CRC trailer follows the payload. |
+| 1 | 2 | control. We send `0x0160`; devices send `0x0160` or `0x0320`. Bit 5 (`0x20`) is the CRC flag and is required. |
 | 3 | 2 | command id |
 | 5 | 2 | payload length |
 | 7 | 1 | FSN (frame sequence number) |
 | 8 | n | payload |
-| 8+n | 2 | CRC-16/MODBUS over bytes `0 .. 8+n` (only if control bit 5 is set) |
+| 8+n | 2 | CRC-16/MODBUS over bytes `0 .. 8+n` |
 
 - CRC-16/MODBUS: init `0xFFFF`, reflected polynomial `0xA001`, no final XOR. Check value of `"123456789"` is `0x4B37`. **O**
 - FSN counts 1..=255 and wraps to 1. **O**
 - Example, battery read with FSN 1: `55 60 01 07 C0 00 00 01 <crc lo> <crc hi>`.
-- Receiver rules (ours): resync on the next `0x55` after garbage; frames with a bad CRC are dropped (one byte skipped, then resync); payload length above 4096 is rejected as a false header; a frame without the CRC flag is accepted without a check. Whether the device itself checks CRC is **U**.
+- Receiver rules (ours): resync on the next `0x55` after garbage; frames with a bad CRC are dropped (one byte skipped, then resync); payload length above 4096 is rejected as a false header; a frame without the CRC flag (control bit 5 clear) is not treated as a header: one byte is skipped and the decoder resyncs. Whether the device itself checks CRC is **U**.
 
 ## Command ids
 

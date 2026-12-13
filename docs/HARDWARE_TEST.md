@@ -7,7 +7,7 @@ For the human with the devices. Run once per device (Ear (2), then Headphone (1)
 1. Pair the device in Windows Settings -> Bluetooth & devices. Keep it connected as audio, then disconnect it from the phone.
 2. Build or download `budbar.exe`. Run from a terminal: `budbar.exe --debug` (or set `BUDBAR_DEBUG=1`).
 3. Click the tray icon. Within ~30 s the popup should show the device name instead of "No device".
-4. Debug log: `%LOCALAPPDATA%\budbar\budbar-debug.log`. One line per frame, `TX`/`RX` hex bytes, plus connection notes. It restarts on each run and truncates at ~1 MB. Attach it to any bug report.
+4. Debug log: `%LOCALAPPDATA%\budbar\budbar-debug.log`. One line per frame, `TX`/`RX` hex bytes, plus connection notes. It restarts on each run and truncates at ~1 MB. Attach it to any bug report. Privacy: the log includes your device's Bluetooth name (often your own name) and raw frames, so redact it before sharing.
 
 ## Checks (both devices unless noted)
 
