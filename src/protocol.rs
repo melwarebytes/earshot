@@ -77,15 +77,18 @@ impl Decoder {
                 pos += 1; // not a real header, resync
                 continue;
             }
-            let crc = ctrl & CTRL_CRC != 0;
+            if ctrl & CTRL_CRC == 0 {
+                pos += 1; // every real frame carries a CRC; not a header, resync
+                continue;
+            }
             let end = HEADER + len;
-            let total = end + if crc { 2 } else { 0 };
+            let total = end + 2;
             // ponytail: a false SOF with a large length waits for that many bytes
             // (<= ~4 KB) before resync; fine for a link that never sends garbage.
             if r.len() < total {
                 break;
             }
-            if crc && crc16_modbus(&r[..end]) != u16::from_le_bytes([r[end], r[end + 1]]) {
+            if crc16_modbus(&r[..end]) != u16::from_le_bytes([r[end], r[end + 1]]) {
                 pos += 1; // bad CRC: drop this SOF and resync
                 continue;
             }
@@ -505,11 +508,15 @@ mod tests {
     }
 
     #[test]
-    fn frame_without_crc_flag_is_accepted() {
+    fn frame_without_crc_flag_is_rejected() {
         let mut d = Decoder::default();
-        let f = d.push(&[0x55, 0x40, 0x01, 0x07, 0x40, 1, 0, 5, 0xAA]);
-        assert_eq!(f.len(), 1);
-        assert_eq!(f[0].payload, vec![0xAA]);
+        assert!(
+            d.push(&[0x55, 0x40, 0x01, 0x07, 0x40, 1, 0, 5, 0xAA])
+                .is_empty()
+        );
+        // and the decoder resyncs onto a valid frame that follows
+        let good = Request::GetAnc.encode(3);
+        assert_eq!(d.push(&good).len(), 1);
     }
 
     #[test]

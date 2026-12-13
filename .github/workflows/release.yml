@@ -7,7 +7,19 @@ concurrency:
   cancel-in-progress: false
 permissions: {}
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
   release:
+    needs: verify
     runs-on: windows-latest
     permissions:
       contents: write
@@ -18,12 +30,15 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test --locked
       - run: cargo build --release --locked
       - name: Checksum
         shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
-          Copy-Item target/release/budbar.exe budbar-${{ github.ref_name }}-windows-x64.exe
-          $f = "budbar-${{ github.ref_name }}-windows-x64.exe"
+          $f = "budbar-$env:TAG-windows-x64.exe"
+          Copy-Item target/release/budbar.exe $f
           "$((Get-FileHash $f -Algorithm SHA256).Hash.ToLower())  $f" | Out-File -Encoding ascii "$f.sha256"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -32,4 +47,5 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" budbar-*-windows-x64.exe budbar-*-windows-x64.exe.sha256 --title "${{ github.ref_name }}" --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$env:TAG" budbar-*-windows-x64.exe budbar-*-windows-x64.exe.sha256 --title "$env:TAG" --generate-notes
