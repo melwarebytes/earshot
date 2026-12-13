@@ -37,7 +37,7 @@ Unsolicited notifications: `0xE001` battery, `0xE003` noise control (payload `[1
 
 | Feature | Read | Write | Payload | Tag |
 |---|---|---|---|---|
-| Model id | `0xC01C` | - | response bytes shown as upper-case hex, e.g. `B1 55` -> `B155` | I (from app analysis, not yet seen on the wire) |
+| Model id | `0xC01C` | - | payload is a u16 little-endian, shown as upper-case hex: `70 B1` -> `B170` | O (seen on a Headphone (1), fw 1.0.1.81) |
 | Colour id | `0xC00C` | - | one byte (`09` on the Headphone (1)). Not a model id; ignored | O |
 | Firmware | `0xC042` | - | response is a UTF-8 string (`1.0.1.81`) | O |
 | Battery | `0xC007` | - | response / `0xE001`: `[count] ([id, value])*`. id 2 = left, 3 = right, 4 = case, 6 or 7 = single (headset). value bit 7 = charging, bits 0-6 = percent (0-100). Headphone (1): `01 06 3C` = single unit, 60% | O |
@@ -50,7 +50,7 @@ Unsolicited notifications: `0xE001` battery, `0xE003` noise control (payload `[1
 | Gestures | `0xC018` | `0xF003` | `[count]` then `count` entries of `[device, button, gesture, operation]`; the write uses the same layout, ack presumed `0x7003`. We always write the full list as last read, with one entry changed | layout O, "full list is accepted" I |
 | Find device | `0xC002` | `0xF002` | write `[position, on]`; the headset position is 6, `on` 1 = ring, 0 = stop. State frame `0x4002`: `[count]` then `[position, state]` pairs, `state == 1` ringing | write O, polarity I, state frame I |
 
-Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (both from the app's id table, not yet seen on the wire). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first, and the id from `0xC01C` overrides it.
+Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (Headphone (1) seen on the wire as `70 B1`; Ear (2) from the app's id table). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first, and the id from `0xC01C` overrides it.
 
 ## Settings page details
 
@@ -68,7 +68,7 @@ Gesture entries (writable ones only; the device may list more that are fixed):
 | Ear (2) | 2 and 3 | 1 | 7 hold | 10, 20, 21, 22, 18, 19, 11 | 22 |
 | Ear (2) | 2 and 3 | 1 | 9 double hold | 10, 20, 21, 22, 18, 19, 11, 1 | 1 |
 
-All of the above **O** (taken from the vendor app's per-model tables). Operation ids: 1 none, 2 play/pause, 8 previous, 9 next, 10 noise control (all three modes), 11 voice assistant, 18 volume up, 19 volume down, 20 noise control off + cancelling, 21 off + transparency, 22 cancelling + transparency, 27 spatial audio, 29 mic mute, 34 EQ preset cycle. **O**. Ids that only the maker's own phones offer (31, 32, 33) are not offered. Factory default writes for Headphone (1) are `03 06 01 07 16 06 0A 01 0B 06 0A 07 01`; for Ear (2) the eight entries `[2,1,2,9] [3,1,2,9] [2,1,3,8] [3,1,3,8] [2,1,7,22] [3,1,7,22] [2,1,9,1] [3,1,9,1]`. **O**. For Ear (2) both buds are always written. **I**
+All of the above **O** (taken from the vendor app's per-model tables). Operation ids: 1 none, 2 play/pause, 8 previous, 9 next, 10 noise control (all three modes), 11 voice assistant, 18 volume up, 19 volume down, 20 noise control off + cancelling, 21 off + transparency, 22 cancelling + transparency, 27 spatial audio, 29 mic mute, 34 EQ preset cycle. **O**. Ids that only the maker's own phones offer (31, 32, 33) are not offered; if the device reports one (a Headphone (1) was seen with 32), the UI shows it as "Phone shortcut (set in phone app)" and keeps it when other slots are edited. Any other unknown id shows as "Custom (op N)". Factory default writes for Headphone (1) are `03 06 01 07 16 06 0A 01 0B 06 0A 07 01`; for Ear (2) the eight entries `[2,1,2,9] [3,1,2,9] [2,1,3,8] [3,1,3,8] [2,1,7,22] [3,1,7,22] [2,1,9,1] [3,1,9,1]`. **O**. For Ear (2) both buds are always written. **I**
 
 Codecs offered: Headphone (1) AAC and LDAC; Ear (2) AAC and LHDC (from a per-model bitmask: 4 = LDAC, 2 = LHDC). **O**. LDAC turns off spatial audio and may interrupt the link while switching. **O** (warning text in the app), link drop **I**.
 
