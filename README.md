@@ -1,10 +1,17 @@
-# budbar
+# Earshot
 
 A small Windows tray app for Nothing Ear (2) and Nothing Headphone (1). Click the tray icon and a compact popup opens in the corner of the screen with battery, noise control, equaliser and ear detection. Works on Windows 10 and 11. Written in Rust with egui.
 
-![budbar popup](docs/screenshot.png)
+<p align="center">
+  <img src="docs/screenshots/headphone.png" width="240" alt="Headphone (1), noise cancelling on">
+  <img src="docs/screenshots/earbuds.png" width="240" alt="Ear (2), left, right and case battery">
+  <img src="docs/screenshots/anc-off.png" width="240" alt="Headphone (1), noise control off">
+  <img src="docs/screenshots/transparency.png" width="240" alt="Ear (2), transparency mode">
+</p>
 
-budbar is an independent, clean-room project. It is not affiliated with, endorsed by or sponsored by Nothing Technology Limited. "Nothing", "Ear (2)" and "Headphone (1)" are trademarks of their owners and are used only to describe compatibility.
+The screenshots use built-in demo data, not a real device.
+
+Earshot is an independent, clean-room project. It is not affiliated with, endorsed by or sponsored by Nothing Technology Limited. "Nothing", "Ear (2)" and "Headphone (1)" are trademarks of their owners and are used only to describe compatibility.
 
 ## Features
 
@@ -24,28 +31,28 @@ Status by device:
 ## Install
 
 1. Pair your device in Windows Settings > Bluetooth & devices first.
-2. Download `budbar-<version>-windows-x64.exe` and its `.sha256` file from the [Releases](../../releases) page.
+2. Download `earshot-<version>-windows-x64.exe` and its `.sha256` file from the [Releases](https://github.com/melwarebytes/earshot/releases) page.
 3. Verify the download. In PowerShell, from the download folder:
 
    ```powershell
-   Get-FileHash .\budbar-v0.1.0-windows-x64.exe -Algorithm SHA256
-   Get-Content .\budbar-v0.1.0-windows-x64.exe.sha256
+   Get-FileHash .\earshot-v0.1.0-windows-x64.exe -Algorithm SHA256
+   Get-Content .\earshot-v0.1.0-windows-x64.exe.sha256
    ```
 
    The two hashes must match.
 4. Run the exe. The binary is not code-signed, so Windows SmartScreen may warn you. Choose **More info** then **Run anyway**.
 
-To start budbar at login, press `Win+R`, run `shell:startup`, and put a shortcut to the exe in the folder that opens.
+To start Earshot at login, press `Win+R`, run `shell:startup`, and put a shortcut to the exe in the folder that opens.
 
 ## Usage
 
 - Click the tray icon to open the popup. Press Escape or click elsewhere to hide it.
 - Right-click the tray icon and choose **Quit** to exit.
-- `--debug` (or `BUDBAR_DEBUG=1`) writes a protocol log to `%LOCALAPPDATA%\budbar\budbar-debug.log`, capped at about 1 MB and restarted on each run. It contains raw Bluetooth frames and your device's Bluetooth name, which is often your own name. Redact it before sharing.
+- `--debug` (or `EARSHOT_DEBUG=1`) writes a protocol log to `%LOCALAPPDATA%\earshot\earshot-debug.log`, capped at about 1 MB and restarted on each run. It contains raw Bluetooth frames and your device's Bluetooth name, which is often your own name. Redact it before sharing.
 
 ## Troubleshooting
 
-The popup shows "No device" when budbar cannot open a control connection. Check that:
+The popup shows "No device" when Earshot cannot open a control connection. Check that:
 
 - the headphones or earbuds are switched on and in range;
 - they are paired in Windows Bluetooth settings;
@@ -61,7 +68,7 @@ Requires a recent stable Rust toolchain on Windows.
 cargo build --release --locked
 ```
 
-The executable is `target/release/budbar.exe`. Developer aids: `--show` or `BUDBAR_SHOW=1` keeps the popup open, and `BUDBAR_DEMO=headphone|buds` shows canned data.
+The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode).
 
 ## Project docs
 
@@ -69,3 +76,7 @@ The executable is `target/release/budbar.exe`. Developer aids: `--show` or `BUDB
 - [Threat model](docs/THREAT_MODEL.md)
 - [Security policy](SECURITY.md)
 - [Hardware test checklist](docs/HARDWARE_TEST.md)
+
+## License
+
+Earshot is free software under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
