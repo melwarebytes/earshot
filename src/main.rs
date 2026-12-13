@@ -79,7 +79,7 @@ impl App {
         let (open_id, quit_id) = (open.id().clone(), quit.id().clone());
         let tray = TrayIconBuilder::new()
             .with_icon(ui::icon(ui::light_taskbar()))
-            .with_tooltip("budbar")
+            .with_tooltip("Earshot")
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(false)
             .build()
@@ -110,10 +110,19 @@ impl App {
             }
         })));
 
-        // BUDBAR_DEMO=buds|headphone: canned device for screenshots and layout checks.
+        // EARSHOT_DEMO=buds|headphone[-off|-transparency|-low|-mid|-adaptive]: canned device for screenshots and layout checks.
         let cell = |percent, charging| Some(Cell { percent, charging });
-        let device = env_value("BUDBAR_DEMO").map(|k| {
-            let buds = k == "buds";
+        let device = env_value("EARSHOT_DEMO").map(|k| {
+            let (kind, mode) = k.split_once('-').unwrap_or((&k, "high"));
+            let buds = kind == "buds";
+            let anc = match mode {
+                "off" => Anc::Off,
+                "transparency" => Anc::Transparency,
+                "low" => Anc::Low,
+                "mid" => Anc::Mid,
+                "adaptive" => Anc::Adaptive,
+                _ => Anc::High,
+            };
             Device {
                 name: if buds {
                     "Nothing Ear (2)"
@@ -135,7 +144,7 @@ impl App {
                         ..Battery::default()
                     }
                 },
-                anc: Some(Anc::High),
+                anc: Some(anc),
                 eq: Some(Eq::Balanced),
                 in_ear: Some(true),
                 low_lag: buds.then_some(false),
@@ -170,7 +179,7 @@ impl App {
             device,
             status: None,
             height: 300.0,
-            tip: "budbar".into(),
+            tip: "Earshot".into(),
             pinned,
             demo: device_is_demo,
             first: true,
@@ -282,8 +291,8 @@ fn env_value(name: &str) -> Option<String> {
 
 fn main() -> eframe::Result {
     let flag = |f: &str| std::env::args().any(|a| a == f);
-    let debug = flag("--debug") || std::env::var_os("BUDBAR_DEBUG").is_some();
-    let pinned = flag("--show") || env_value("BUDBAR_SHOW").is_some();
+    let debug = flag("--debug") || std::env::var_os("EARSHOT_DEBUG").is_some();
+    let pinned = flag("--show") || env_value("EARSHOT_SHOW").is_some();
     let viewport = egui::ViewportBuilder::default()
         .with_inner_size([ui::W, 300.0])
         .with_decorations(false)
@@ -293,7 +302,7 @@ fn main() -> eframe::Result {
         .with_resizable(false)
         .with_visible(pinned);
     eframe::run_native(
-        "budbar",
+        "Earshot",
         eframe::NativeOptions {
             viewport,
             ..Default::default()

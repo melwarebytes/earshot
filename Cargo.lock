@@ -496,15 +496,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "budbar"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "tray-icon",
- "windows 0.101.0",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -859,6 +850,15 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "earshot"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "tray-icon",
+ "windows 0.101.0",
+]
 
 [[package]]
 name = "ecolor"

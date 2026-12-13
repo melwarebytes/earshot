@@ -1,21 +1,82 @@
-# budbar
+# Earshot
 
-A small Windows tray app for controlling Bluetooth earbuds and headphones (noise control, equaliser, battery) from a popup in the corner of the screen. Written in Rust with egui.
+A small Windows tray app for Nothing Ear (2) and Nothing Headphone (1). Click the tray icon and a compact popup opens in the corner of the screen with battery, noise control, equaliser and ear detection. Works on Windows 10 and 11. Written in Rust with egui.
 
-Intended to work with Nothing Ear (2) and Nothing Headphone (1). Status: working on real hardware (battery, noise control, equaliser, toggles).
+<p align="center">
+  <img src="docs/screenshots/headphone.png" width="240" alt="Headphone (1), noise cancelling on">
+  <img src="docs/screenshots/earbuds.png" width="240" alt="Ear (2), left, right and case battery">
+  <img src="docs/screenshots/anc-off.png" width="240" alt="Headphone (1), noise control off">
+  <img src="docs/screenshots/transparency.png" width="240" alt="Ear (2), transparency mode">
+</p>
 
-Click the tray icon to open the popup; Escape or clicking elsewhere hides it. Quit from the tray icon's right-click menu. Segoe UI and Georgia are used from Windows when present; nothing is bundled.
+The screenshots use built-in demo data, not a real device.
 
-![popup](docs/screenshot.png)
+Earshot is an independent, clean-room project. It is not affiliated with, endorsed by or sponsored by Nothing Technology Limited. "Nothing", "Ear (2)" and "Headphone (1)" are trademarks of their owners and are used only to describe compatibility.
 
-Dev aids: `--show` / `BUDBAR_SHOW=1` keeps the popup open, `BUDBAR_DEMO=headphone|buds` shows canned data, `--debug` writes a protocol log.
+## Features
 
-## Build
+- Battery level (per bud and case on earbuds, single value on headphones)
+- Noise control: off, transparency, noise cancellation, with levels
+- Equaliser presets
+- In-ear / ear detection toggle
+- Runs from the tray, no window in the taskbar, no network access
 
-    cargo build --release
+Status by device:
 
-The executable is `target/release/budbar.exe`.
+| Device | Status |
+|---|---|
+| Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection |
+| Ear (2) | Supported by the protocol code but not yet tested on hardware |
 
-## Disclaimer
+## Install
 
-budbar is an independent, clean-room project. It is not affiliated with, endorsed by or sponsored by Nothing Technology Limited. Product names are used only to describe compatibility and belong to their owners.
+1. Pair your device in Windows Settings > Bluetooth & devices first.
+2. Download `earshot-<version>-windows-x64.exe` and its `.sha256` file from the [Releases](https://github.com/melwarebytes/earshot/releases) page.
+3. Verify the download. In PowerShell, from the download folder:
+
+   ```powershell
+   Get-FileHash .\earshot-v0.1.0-windows-x64.exe -Algorithm SHA256
+   Get-Content .\earshot-v0.1.0-windows-x64.exe.sha256
+   ```
+
+   The two hashes must match.
+4. Run the exe. The binary is not code-signed, so Windows SmartScreen may warn you. Choose **More info** then **Run anyway**.
+
+To start Earshot at login, press `Win+R`, run `shell:startup`, and put a shortcut to the exe in the folder that opens.
+
+## Usage
+
+- Click the tray icon to open the popup. Press Escape or click elsewhere to hide it.
+- Right-click the tray icon and choose **Quit** to exit.
+- `--debug` (or `EARSHOT_DEBUG=1`) writes a protocol log to `%LOCALAPPDATA%\earshot\earshot-debug.log`, capped at about 1 MB and restarted on each run. It contains raw Bluetooth frames and your device's Bluetooth name, which is often your own name. Redact it before sharing.
+
+## Troubleshooting
+
+The popup shows "No device" when Earshot cannot open a control connection. Check that:
+
+- the headphones or earbuds are switched on and in range;
+- they are paired in Windows Bluetooth settings;
+- they are not currently connected to your phone. The device accepts one control connection at a time, so disconnect it from the phone first.
+
+It retries on its own, so a device that comes back should reappear within about 30 seconds.
+
+## Build from source
+
+Requires a recent stable Rust toolchain on Windows.
+
+```
+cargo build --release --locked
+```
+
+The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode).
+
+## Project docs
+
+- [Protocol notes](docs/PROTOCOL.md)
+- [Threat model](docs/THREAT_MODEL.md)
+- [Security policy](SECURITY.md)
+- [Hardware test checklist](docs/HARDWARE_TEST.md)
+
+## License
+
+Earshot is free software under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
