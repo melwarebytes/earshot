@@ -46,11 +46,55 @@ Unsolicited notifications: `0xE001` battery, `0xE003` noise control (payload `[1
 | In-ear detection | `0xC00E` | `0xF004` | read reply is a switch list `[count] ([id, value])*`; in-ear detection is id 1. Headphone (1) reply: `09 01 00 02 01 07 01 09 01 0A 01 0B 00 0E 01 12 01 15 01` (9 switches, ids 1 2 7 9 A B E 12 15; only id 1 and id B are 0). Write `[1, 1, v]` (count, id, value); device accepts it (ack `0x7004`). Polarity (from the app's builder, which writes 0 when enabled; the device reports 0 by default): 0 = enabled, 1 = disabled, for both read and write | read O; write accepted O; polarity U |
 | Low latency | `0xC041` | `0xF040` | write `[2]` = on, `[1]` = off; response read the same way | write I; read U |
 
-Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (both from the app's id table, not yet seen on the wire). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first, and the id from `0xC01C` overrides it.
+Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (both from the app's id table, not yet seen on the wire). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first (whole-name match), and the id from `0xC01C` overrides it.
 
 ## Which queries are sent on connect
 
-Model, firmware, battery, noise control, EQ. Plus in-ear detection unless the device is an Ear (2), and low latency unless it is a Headphone (1). Unknown models get both. A feature the device never answers stays hidden (low latency) or at its default (in-ear).
+Model and firmware always; the rest only for what the model has (table below): battery, noise control, EQ, in-ear detection, low latency. Unknown models get all of them. A feature the device never answers stays hidden (low latency, and in-ear on models marked "if answered") or at its default. Recognised models marked unsupported are sent nothing.
+
+## Model table
+
+Confidence: O = observed in the vendor app's data or code, I = inferred, U = unconfirmed. Only Ear (2) and Headphone (1) are verified on hardware; every other row is untested.
+
+How the vendor app's per-model flags decode:
+
+- Noise control mask: bit 0 = high, bit 1 = mid, bit 2 = low, bit 3 = adaptive (level picker), bit 4 = transparency, bit 5 = off. A mask of 0 or no key means no noise control. **O**
+- EQ mask: bit 0 = balanced, 1 = voice, 2 = more treble, 3 = more bass, 4 = custom, 5 = voice+, 6 = instrument. No key or 0 gives the default set (balanced, more bass, more treble, voice, custom). Custom is not offered here. **O** (list order and default set), **I** (default applies when the key is absent)
+- Models that carry a Dirac tuning value use another preset family; Earshot hides the equaliser for them until it is decoded. **I** (hidden), **U** (command codes)
+- In-ear detection: key absent or 1 means supported, 0 means not. Ear (2) has no key but stays off, as shipped. **I**
+- Low latency: the vendor app shows the switch for every model, so Earshot asks every model except Headphone (1) and shows it once answered. **I**
+- Same RFCOMM service UUID for every earbud model (one constant, no model argument) and no per-model branch in the frame code. **O/I**. Speakers (E494, E495) have their own battery handling and no noise control, so they are recognised but unsupported. **U**
+
+| Id | Model | Form | Noise control levels | Transparency | EQ presets | In-ear | Low latency | Supported |
+|---|---|---|---|---|---|---|---|---|
+| B155 | Ear (2) | buds | low, mid, high, adaptive | yes | 4 | no | if answered | yes, verified |
+| B170 | Headphone (1) | single | low, mid, high, adaptive | yes | 4 | yes | no | yes, verified |
+| B181 | Ear (1) | buds | low, high | yes | 4 | if answered | if answered | yes |
+| B157 | Ear (stick) | buds | high | no | 4 | if answered | if answered | yes |
+| B162, B183 | Ear (a) | buds | all four | yes | 4 | if answered | if answered | yes |
+| B171 | Ear | buds | all four | yes | 4 | if answered | if answered | yes |
+| B173, B201 | Ear (3) | buds | all four | yes | 4 | if answered | if answered | yes |
+| B190 | Ear (3a) | buds | all four | yes | 4 | if answered | if answered | yes |
+| B174 | Ear (open) | buds | none | no | 4 | no | if answered | yes |
+| B191 | Ear Note | buds | none (no config in the list, U) | no | 4 | if answered | if answered | yes |
+| B192 | Headphone (1) Pro | single | all four | yes | 4 + instrument | if answered | if answered | yes |
+| B186, B198 | Headphone (a) | single | all four | yes | 4 | no | if answered | yes |
+| B163 | Buds Pro | buds | low, mid, high | yes | 4 | if answered | if answered | yes |
+| B164 | Neckband Pro | single | all four | yes | 4 | no | if answered | yes |
+| B168 | CMF Buds | buds | high | yes | none (Dirac) | if answered | if answered | yes |
+| B172, B187 | CMF Buds Pro 2 | buds | all four | yes | none (Dirac) | if answered | if answered | yes |
+| B175 | CMF Headphone Pro | single | all four | yes | none (Dirac) | no | if answered | yes |
+| B179 | CMF Buds 2 | buds | all four | yes | none (Dirac) | if answered | if answered | yes |
+| B184 | CMF Buds 2 Plus | buds | all four | yes | none (Dirac) | if answered | if answered | yes |
+| B185 | CMF Buds 2a | buds | high | yes | none (Dirac) | no | if answered | yes |
+| B189 | CMF Clip Pro | buds | none | no | none (Dirac) | no | if answered | yes |
+| B193 | CMF Buds Neo | buds | all four | yes | none (Dirac) | no | if answered | yes |
+| E494 | CMF Speaker S | speaker | none | no | none | no | no | no, recognised only |
+| E495 | CMF Speaker M | speaker | none | no | none | no | no | no, recognised only |
+
+Where a model has several firmware-ranged config blocks, the latest block is used (Ear (stick) was the only model whose noise control differs by firmware; the older blocks have none). Rows for models other than B155 and B170 are **I**: decoded from the vendor data, never seen on the wire.
+
+Names are matched whole and case-insensitively with a leading "Nothing " or "CMF " ignored, so "Headphone (1)" never matches "Headphone (1) Pro". The id from `0xC01C` overrides the name.
 
 ## Hardware log, Nothing Headphone (1), firmware 1.0.1.81
 

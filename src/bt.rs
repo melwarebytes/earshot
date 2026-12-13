@@ -118,18 +118,22 @@ fn open(info: &DeviceInformation) -> Result<(StreamSocket, String), String> {
 }
 
 fn init_requests(m: Model) -> Vec<Request> {
-    let mut v = vec![
-        Request::Model,
-        Request::Firmware,
-        Request::Battery,
-        Request::GetAnc,
-        Request::GetEq,
-    ];
-    // Only ask for what the model is known to have; unknown models get both.
-    if m != Model::Ear2 {
+    // Recognised but unsupported models are sent nothing.
+    if !m.supported {
+        return Vec::new();
+    }
+    let mut v = vec![Request::Model, Request::Firmware, Request::Battery];
+    // Only ask for what the model has; unknown models get everything.
+    if m.anc.is_some() {
+        v.push(Request::GetAnc);
+    }
+    if !m.eq.is_empty() {
+        v.push(Request::GetEq);
+    }
+    if m.in_ear.asks() {
         v.push(Request::GetInEar);
     }
-    if m != Model::Headphone1 {
+    if m.low_lag.asks() {
         v.push(Request::GetLowLag);
     }
     v
@@ -286,4 +290,33 @@ fn log_frame(dir: &str, bytes: &[u8]) {
 
 fn log_note(msg: &str) {
     log_line(&format!("-- {msg}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Request as R;
+
+    fn reqs(id: &str) -> Vec<Request> {
+        init_requests(Model::from_id(id))
+    }
+
+    /// The verified models and the generic fallback must keep asking for exactly these.
+    #[test]
+    fn verified_models_requests_unchanged() {
+        let head = [R::Model, R::Firmware, R::Battery, R::GetAnc, R::GetEq];
+        assert_eq!(reqs("B155"), [&head[..], &[R::GetLowLag]].concat());
+        assert_eq!(reqs("B170"), [&head[..], &[R::GetInEar]].concat());
+        assert_eq!(
+            init_requests(Model::default()),
+            [&head[..], &[R::GetInEar, R::GetLowLag]].concat()
+        );
+    }
+
+    #[test]
+    fn requests_follow_the_model() {
+        assert!(!reqs("B174").contains(&R::GetAnc)); // no noise control
+        assert!(!reqs("B168").contains(&R::GetEq)); // Dirac preset family
+        assert!(reqs("E494").is_empty()); // unsupported: nothing sent
+    }
 }

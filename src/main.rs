@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bt;
+mod models;
 mod place;
 mod protocol;
 mod ui;
@@ -110,11 +111,15 @@ impl App {
             }
         })));
 
-        // EARSHOT_DEMO=buds|headphone[-off|-transparency|-low|-mid|-adaptive]: canned device for screenshots and layout checks.
+        // EARSHOT_DEMO=<buds|headphone|model id like B181>[-off|-transparency|-low|-mid|-adaptive]: canned device for screenshots and layout checks.
         let cell = |percent, charging| Some(Cell { percent, charging });
         let device = env_value("EARSHOT_DEMO").map(|k| {
             let (kind, mode) = k.split_once('-').unwrap_or((&k, "high"));
-            let buds = kind == "buds";
+            let model = Model::from_id(match kind {
+                "buds" => "B155",
+                "headphone" => "B170",
+                id => id,
+            });
             let anc = match mode {
                 "off" => Anc::Off,
                 "transparency" => Anc::Transparency,
@@ -123,31 +128,31 @@ impl App {
                 "adaptive" => Anc::Adaptive,
                 _ => Anc::High,
             };
+            let name = match kind {
+                "buds" => "Nothing Ear (2)",
+                "headphone" => "Nothing Headphone (1)",
+                _ => model.names.first().copied().unwrap_or(model.id),
+            };
             Device {
-                name: if buds {
-                    "Nothing Ear (2)"
+                name: name.into(),
+                model,
+                battery: if model.single {
+                    Battery {
+                        single: cell(60, true),
+                        ..Battery::default()
+                    }
                 } else {
-                    "Nothing Headphone (1)"
-                }
-                .into(),
-                model: if buds { Model::Ear2 } else { Model::Headphone1 },
-                battery: if buds {
                     Battery {
                         left: cell(82, false),
                         right: cell(76, false),
                         case: cell(12, true),
                         single: None,
                     }
-                } else {
-                    Battery {
-                        single: cell(60, true),
-                        ..Battery::default()
-                    }
                 },
                 anc: Some(anc),
                 eq: Some(Eq::Balanced),
                 in_ear: Some(true),
-                low_lag: buds.then_some(false),
+                low_lag: model.low_lag.asks().then_some(false),
                 firmware: Some("1.0.0".into()),
                 ..Device::default()
             }
@@ -207,7 +212,7 @@ impl App {
                 bt::Event::Msg(m) => {
                     if let Some(d) = &mut self.device {
                         match m {
-                            Message::Model(m) if m != Model::Unknown => d.model = m,
+                            Message::Model(m) if m.is_known() => d.model = m,
                             Message::Model(_) => {}
                             Message::Firmware(f) => d.firmware = Some(f),
                             Message::Battery(b) => d.battery.merge(b),

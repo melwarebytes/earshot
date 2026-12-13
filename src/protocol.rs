@@ -207,34 +207,7 @@ impl Eq {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Model {
-    Ear2,
-    Headphone1,
-    #[default]
-    Unknown,
-}
-
-impl Model {
-    /// Model id as the hex string the device reports (e.g. "B155").
-    pub fn from_id(id: &str) -> Model {
-        match id {
-            "B155" => Model::Ear2,
-            "B170" => Model::Headphone1,
-            _ => Model::Unknown,
-        }
-    }
-    /// Fallback from the Bluetooth device name.
-    pub fn from_name(name: &str) -> Model {
-        if name.contains("Headphone (1)") {
-            Model::Headphone1
-        } else if name.contains("Ear (2)") {
-            Model::Ear2
-        } else {
-            Model::Unknown
-        }
-    }
-}
+pub use crate::models::Model;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cell {
@@ -675,10 +648,13 @@ mod tests {
             m(0x4042, b"1.0.1.94"),
             Some(Message::Firmware("1.0.1.94".into()))
         );
-        assert_eq!(m(0x401C, &[0xB1, 0x55]), Some(Message::Model(Model::Ear2)));
+        assert_eq!(
+            m(0x401C, &[0xB1, 0x55]),
+            Some(Message::Model(Model::from_id("B155")))
+        );
         assert_eq!(
             m(0x401C, &[0xB1, 0x70]),
-            Some(Message::Model(Model::Headphone1))
+            Some(Message::Model(Model::from_id("B170")))
         );
         assert_eq!(m(0x7777, &[1]), None);
     }
@@ -696,9 +672,12 @@ mod tests {
 
     #[test]
     fn model_from_name() {
-        assert_eq!(Model::from_name("Ear (2)"), Model::Ear2);
-        assert_eq!(Model::from_name("Nothing Headphone (1)"), Model::Headphone1);
-        assert_eq!(Model::from_name("other"), Model::Unknown);
+        assert_eq!(Model::from_name("Ear (2)"), Model::from_id("B155"));
+        assert_eq!(
+            Model::from_name("Nothing Headphone (1)"),
+            Model::from_id("B170")
+        );
+        assert_eq!(Model::from_name("other"), Model::default());
     }
 
     // ---- fixtures: payloads captured from Nothing Headphone (1), firmware 1.0.1.81 ----
