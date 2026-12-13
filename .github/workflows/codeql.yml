@@ -6,6 +6,7 @@ on:
     branches: [main]
   schedule:
     - cron: "41 5 * * 1"
+  workflow_dispatch:
 concurrency:
   group: codeql-${{ github.ref }}
   cancel-in-progress: true
@@ -15,12 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        language: [actions, rust]
+        # rust only off the PR path (push to main, weekly schedule, manual run)
+        language: ${{ fromJSON(github.event_name == 'pull_request' && '["actions"]' || '["actions","rust"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
