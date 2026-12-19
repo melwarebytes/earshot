@@ -19,9 +19,8 @@ Earshot is an independent, clean-room project. It is not affiliated with, endors
 - Noise control: off, transparency, noise cancellation, with levels
 - Equaliser presets
 - In-ear / ear detection toggle
+- Settings page (Ear (2) and Headphone (1)): dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones (Headphone (1) only)
 - Runs from the tray, no window in the taskbar, no network access
-
-Coming in the next release (on `main`, not in v0.1.0): a settings page with dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones.
 
 Status by device:
 
@@ -45,8 +44,8 @@ If you own one of these, please tell us how it went by [opening an issue](https:
 3. Verify the download. In PowerShell, from the download folder:
 
    ```powershell
-   Get-FileHash .\earshot-v0.1.0-windows-x64.exe -Algorithm SHA256
-   Get-Content .\earshot-v0.1.0-windows-x64.exe.sha256
+   Get-FileHash .\earshot-v0.2.0-windows-x64.exe -Algorithm SHA256
+   Get-Content .\earshot-v0.2.0-windows-x64.exe.sha256
    ```
 
    The two hashes must match.
