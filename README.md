@@ -44,8 +44,8 @@ If you own one of these, please tell us how it went by [opening an issue](https:
 3. Verify the download. In PowerShell, from the download folder:
 
    ```powershell
-   Get-FileHash .\earshot-v0.2.0-windows-x64.exe -Algorithm SHA256
-   Get-Content .\earshot-v0.2.0-windows-x64.exe.sha256
+   Get-FileHash .\earshot-v1.0.0-windows-x64.exe -Algorithm SHA256
+   Get-Content .\earshot-v1.0.0-windows-x64.exe.sha256
    ```
 
    The two hashes must match.
