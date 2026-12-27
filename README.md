@@ -7,6 +7,8 @@ A small Windows tray app for Nothing Ear (2) and Nothing Headphone (1). Click th
   <img src="docs/screenshots/earbuds.png" width="240" alt="Ear (2), left, right and case battery">
   <img src="docs/screenshots/anc-off.png" width="240" alt="Headphone (1), noise control off">
   <img src="docs/screenshots/transparency.png" width="240" alt="Ear (2), transparency mode">
+  <img src="docs/screenshots/settings-headphone.png" width="240" alt="Headphone (1), settings page">
+  <img src="docs/screenshots/settings-earbuds.png" width="240" alt="Ear (2), settings page">
 </p>
 
 The screenshots use built-in demo data, not a real device.
@@ -26,8 +28,8 @@ Status by device:
 
 | Device | Status |
 |---|---|
-| Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection |
-| Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets |
+| Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection, settings page (dual connection, codec, controls, find my headphones) |
+| Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets, settings page (dual connection, codec, controls) |
 
 ### Other models
 

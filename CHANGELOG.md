@@ -5,7 +5,7 @@
 First stable release. It brings the settings page and support for the wider Nothing and CMF range to a release for the first time.
 
 ### New
-- Settings page for Ear (2) and Headphone (1): dual connection, audio codec (AAC or LDAC on Headphone (1), AAC or LHDC on Ear (2)), button and gesture remapping with a reset to defaults, and find my headphones (Headphone (1) only).
+- Settings page for Ear (2) and Headphone (1), verified on both: dual connection, audio codec (AAC or LDAC on Headphone (1), AAC or LHDC on Ear (2)), button and gesture remapping with a reset to defaults, and find my headphones (Headphone (1) only).
 - Every Nothing and CMF audio model is recognised, and each one shows only the controls it has. Only Ear (2) and Headphone (1) are tested on hardware. CMF models with Dirac tuning show no equaliser yet, and CMF Speaker S and Speaker M are recognised but not supported.
 - Issue template for device reports from owners of untested models.
 - `EARSHOT_DEMO` accepts a model id, such as `B181`.
