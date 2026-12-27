@@ -50,7 +50,7 @@ Unsolicited notifications: `0xE001` battery, `0xE003` noise control (payload `[1
 | Gestures | `0xC018` | `0xF003` | `[count]` then `count` entries of `[device, button, gesture, operation]`; the write uses the same layout, ack presumed `0x7003`. We always write the full list as last read, with one entry changed | layout O, "full list is accepted" I |
 | Find device | `0xC002` | `0xF002` | write `[position, on]`; the headset position is 6, `on` 1 = ring, 0 = stop. State frame `0x4002`: `[count]` then `[position, state]` pairs, `state == 1` ringing | write O, polarity I, state frame I |
 
-Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (Headphone (1) seen on the wire as `70 B1`; Ear (2) from the app's id table). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first, and the id from `0xC01C` overrides it.
+Model ids: Nothing Ear (2) = `B155`, Nothing Headphone (1) = `B170` (Headphone (1) seen on the wire as `70 B1`; Ear (2) from the app's id table). The Bluetooth device name (`Ear (2)`, `Nothing Headphone (1)`) is used first (whole-name match), and the id from `0xC01C` overrides it.
 
 ## Settings page details
 
@@ -78,7 +78,53 @@ Find device: Headphone (1) only, using position 6. Ear (2) does not offer it. **
 
 ## Which queries are sent on connect
 
-Model, firmware, battery, noise control, EQ. Plus in-ear detection unless the device is an Ear (2), and low latency unless it is a Headphone (1). Unknown models get both. For Headphone (1) and Ear (2) also dual connection, codec and gestures, and for Headphone (1) the find-device state; unknown models get none of these. A feature the device never answers stays hidden (low latency) or at its default (in-ear).
+Model and firmware always; the rest only for what the model has (table below): battery, noise control, EQ, in-ear detection, low latency. Unknown models get all of those. Dual connection, codec and gestures are asked only on Headphone (1) and Ear (2), plus the find-device state on Headphone (1); no other model gets them. A feature the device never answers stays hidden (low latency, and in-ear on models marked "if answered") or at its default. Recognised models marked unsupported are sent nothing.
+
+The model id is requested first and the rest of the set follows once it arrives (or after 1.5 s, using the name), so a renamed device still gets the right requests. An id that arrives later only adds requests not yet sent.
+
+## Model table
+
+Confidence: O = observed in the vendor app's data or code, I = inferred, U = unconfirmed. Only Ear (2) and Headphone (1) are verified on hardware; every other row is untested.
+
+How the vendor app's per-model flags decode:
+
+- Noise control mask: bit 0 = high, bit 1 = mid, bit 2 = low, bit 3 = adaptive (level picker), bit 4 = transparency, bit 5 = off. A mask of 0 or no key means no noise control. **O**
+- EQ mask: bit 0 = balanced, 1 = voice, 2 = more treble, 3 = more bass, 4 = custom, 5 = voice+, 6 = instrument. No key or 0 gives the default set (balanced, more bass, more treble, voice, custom). Custom is not offered here. **O** (list order and default set), **I** (default applies when the key is absent)
+- Models that carry a Dirac tuning value use another preset family; Earshot hides the equaliser for them until it is decoded. **I** (hidden), **U** (command codes)
+- In-ear detection: key absent or 1 means supported, 0 means not. Ear (2) has no key but stays off, as shipped. **I**
+- Low latency: the vendor app shows the switch for every model, so Earshot asks every model except Headphone (1) and shows it once answered. **I**
+- Same RFCOMM service UUID for every earbud model (one constant, no model argument) and no per-model branch in the frame code. **O/I**. Speakers (E494, E495) have their own battery handling and no noise control, so they are recognised but unsupported. **U**
+
+| Id | Model | Form | Noise control levels | Transparency | EQ presets | In-ear | Low latency | Supported |
+|---|---|---|---|---|---|---|---|---|
+| B155 | Ear (2) | buds | low, mid, high, adaptive | yes | 4 | no | if answered | yes, verified |
+| B170 | Headphone (1) | single | low, mid, high, adaptive | yes | 4 | yes | no | yes, verified |
+| B181 | Ear (1) | buds | low, high | yes | 4 | if answered | if answered | yes |
+| B157 | Ear (stick) | buds | high | no | 4 | if answered | if answered | yes |
+| B162, B183 | Ear (a) | buds | all four | yes | 4 | if answered | if answered | yes |
+| B171 | Ear | buds | all four | yes | 4 | if answered | if answered | yes |
+| B173, B201 | Ear (3) | buds | all four | yes | 4 | if answered | if answered | yes |
+| B190 | Ear (3a) | buds | all four | yes | 4 | if answered | if answered | yes |
+| B174 | Ear (open) | buds | none | no | 4 | no | if answered | yes |
+| B191 | Ear Note | buds | none (no config in the list, U) | no | 4 | if answered | if answered | yes |
+| B192 | Headphone (1) Pro | single | all four | yes | 4 + instrument | if answered | if answered | yes |
+| B186, B198 | Headphone (a) | single | all four | yes | 4 | no | if answered | yes |
+| B163 | Buds Pro | buds | low, mid, high | yes | 4 | if answered | if answered | yes |
+| B164 | Neckband Pro | single | all four | yes | 4 | no | if answered | yes |
+| B168 | CMF Buds | buds | high | yes | none (Dirac) | if answered | if answered | yes |
+| B172, B187 | CMF Buds Pro 2 | buds | all four | yes | none (Dirac) | if answered | if answered | yes |
+| B175 | CMF Headphone Pro | single | all four | yes | none (Dirac) | no | if answered | yes |
+| B179 | CMF Buds 2 | buds | all four | yes | none (Dirac) | if answered | if answered | yes |
+| B184 | CMF Buds 2 Plus | buds | all four | yes | none (Dirac) | if answered | if answered | yes |
+| B185 | CMF Buds 2a | buds | high | yes | none (Dirac) | no | if answered | yes |
+| B189 | CMF Clip Pro | buds | none | no | none (Dirac) | no | if answered | yes |
+| B193 | CMF Buds Neo | buds | all four | yes | none (Dirac) | no | if answered | yes |
+| E494 | CMF Speaker S | speaker | none | no | none | no | no | no, recognised only |
+| E495 | CMF Speaker M | speaker | none | no | none | no | no | no, recognised only |
+
+Where a model has several firmware-ranged config blocks, the latest block is used (Ear (stick) was the only model whose noise control differs by firmware; the older blocks have none). Rows for models other than B155 and B170 are **I**: decoded from the vendor data, never seen on the wire.
+
+Names are matched whole and case-insensitively with a leading "Nothing " or "CMF " ignored, so "Headphone (1)" never matches "Headphone (1) Pro". The id from `0xC01C` overrides the name.
 
 ## Hardware log, Nothing Headphone (1), firmware 1.0.1.81
 

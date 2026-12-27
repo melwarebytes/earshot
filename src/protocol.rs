@@ -207,108 +207,7 @@ impl Eq {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Model {
-    Ear2,
-    Headphone1,
-    #[default]
-    Unknown,
-}
-
-impl Model {
-    /// Model id as the hex string the device reports (e.g. "B155").
-    pub fn from_id(id: &str) -> Model {
-        match id {
-            "B155" => Model::Ear2,
-            "B170" => Model::Headphone1,
-            _ => Model::Unknown,
-        }
-    }
-    /// Fallback from the Bluetooth device name.
-    pub fn from_name(name: &str) -> Model {
-        if name.contains("Headphone (1)") {
-            Model::Headphone1
-        } else if name.contains("Ear (2)") {
-            Model::Ear2
-        } else {
-            Model::Unknown
-        }
-    }
-    pub fn has_dual(self) -> bool {
-        self != Model::Unknown
-    }
-    /// Codecs offered on top of the always-available AAC (per model white-list).
-    pub fn codecs(self) -> &'static [Codec] {
-        match self {
-            Model::Headphone1 => &[Codec::Aac, Codec::Ldac],
-            Model::Ear2 => &[Codec::Aac, Codec::Lhdc],
-            Model::Unknown => &[],
-        }
-    }
-    pub fn has_find(self) -> bool {
-        self == Model::Headphone1
-    }
-    /// Writable button slots, in the order the settings page shows them.
-    pub fn slots(self) -> Vec<Slot> {
-        match self {
-            Model::Headphone1 => {
-                const BTN: &[u8] = &[11, 10, 27, 29, 34, 1];
-                let s = |group, name, button, gesture, allowed, default| Slot {
-                    group,
-                    name,
-                    device: 6,
-                    button,
-                    gesture,
-                    allowed,
-                    default,
-                };
-                vec![
-                    s("Button", "Press", 10, 1, BTN, 11),
-                    s("Button", "Press and hold", 10, 7, BTN, 1),
-                    s("Roller", "Press and hold", 1, 7, &[10, 20, 21, 22, 1], 22),
-                ]
-            }
-            Model::Ear2 => {
-                const TRACK: &[u8] = &[8, 9, 11];
-                const HOLD: &[u8] = &[10, 20, 21, 22, 18, 19, 11];
-                const HOLD2: &[u8] = &[10, 20, 21, 22, 18, 19, 11, 1];
-                let mut v = Vec::new();
-                for (name, gesture, allowed, default) in [
-                    ("Double press", 2, TRACK, 9),
-                    ("Triple press", 3, TRACK, 8),
-                    ("Press and hold", 7, HOLD, 22),
-                    ("Double press and hold", 9, HOLD2, 1),
-                ] {
-                    for (device, group) in [(2, "Left bud"), (3, "Right bud")] {
-                        v.push(Slot {
-                            group,
-                            name,
-                            device,
-                            button: 1,
-                            gesture,
-                            allowed,
-                            default,
-                        });
-                    }
-                }
-                v
-            }
-            Model::Unknown => Vec::new(),
-        }
-    }
-    /// Factory gesture list, written as one full set by "Reset to defaults".
-    pub fn default_controls(self) -> Vec<Control> {
-        self.slots()
-            .iter()
-            .map(|s| Control {
-                device: s.device,
-                button: s.button,
-                gesture: s.gesture,
-                op: s.default,
-            })
-            .collect()
-    }
-}
+pub use crate::models::Model;
 
 /// One writable (device, button, gesture) entry and the operations it may take.
 /// Operations that only make sense on the maker's own phones are left out.
@@ -902,11 +801,17 @@ mod tests {
             m(0x4042, b"1.0.1.94"),
             Some(Message::Firmware("1.0.1.94".into()))
         );
-        assert_eq!(m(0x401C, &[0x55, 0xB1]), Some(Message::Model(Model::Ear2)));
-        assert_eq!(
-            m(0x401C, &[0x70, 0xB1]),
-            Some(Message::Model(Model::Headphone1))
-        );
+        for (bytes, id) in [
+            ([0x55, 0xB1], "B155"),
+            ([0x70, 0xB1], "B170"),
+            ([0x81, 0xB1], "B181"),
+        ] {
+            assert_eq!(m(0x401C, &bytes), Some(Message::Model(Model::from_id(id))));
+            assert!(Model::from_id(id).is_known());
+        }
+        // Too short: no panic, no model.
+        assert_eq!(m(0x401C, &[]), None);
+        assert_eq!(m(0x401C, &[0x70]), None);
         assert_eq!(m(0x7777, &[1]), None);
     }
 
@@ -923,9 +828,12 @@ mod tests {
 
     #[test]
     fn model_from_name() {
-        assert_eq!(Model::from_name("Ear (2)"), Model::Ear2);
-        assert_eq!(Model::from_name("Nothing Headphone (1)"), Model::Headphone1);
-        assert_eq!(Model::from_name("other"), Model::Unknown);
+        assert_eq!(Model::from_name("Ear (2)"), Model::from_id("B155"));
+        assert_eq!(
+            Model::from_name("Nothing Headphone (1)"),
+            Model::from_id("B170")
+        );
+        assert_eq!(Model::from_name("other"), Model::default());
     }
 
     // ---- fixtures: payloads captured from Nothing Headphone (1), firmware 1.0.1.81 ----
@@ -1100,7 +1008,9 @@ mod tests {
         assert_eq!(cmd_of(r.clone()), 0xF003);
         assert_eq!(payload(r.clone()), hex_bytes("01060A0122"));
         assert_eq!(r.confirm(), Some(Request::GetControls));
-        let p = payload(Request::SetControls(Model::Headphone1.default_controls()));
+        let p = payload(Request::SetControls(
+            Model::from_id("B170").default_controls(),
+        ));
         assert_eq!((p[0], p.len()), (3, 13));
         assert_eq!(payload(Request::SetControls(vec![]))[0], 0);
     }
@@ -1111,7 +1021,10 @@ mod tests {
         else {
             panic!("did not decode");
         };
-        assert_eq!(sorted(Model::Headphone1.default_controls()), sorted(want));
+        assert_eq!(
+            sorted(Model::from_id("B170").default_controls()),
+            sorted(want)
+        );
     }
 
     #[test]
@@ -1121,20 +1034,24 @@ mod tests {
             panic!("did not decode");
         };
         assert_eq!(want.len(), 8);
-        assert_eq!(sorted(Model::Ear2.default_controls()), sorted(want));
+        assert_eq!(
+            sorted(Model::from_id("B155").default_controls()),
+            sorted(want)
+        );
     }
 
     #[test]
     fn slot_defaults_are_allowed_and_unknown_has_none() {
-        for m in [Model::Headphone1, Model::Ear2] {
+        for m in [Model::from_id("B170"), Model::from_id("B155")] {
             for s in m.slots() {
                 assert!(s.allowed.contains(&s.default), "{} {}", s.group, s.name);
                 assert!(s.allowed.iter().all(|&o| op_label(o) != "Other"));
             }
         }
-        assert!(Model::Unknown.slots().is_empty());
-        assert!(Model::Unknown.codecs().is_empty() && !Model::Unknown.has_dual());
-        assert!(Model::Headphone1.has_find() && !Model::Ear2.has_find());
+        let u = Model::default();
+        assert!(u.slots().is_empty());
+        assert!(u.codecs().is_empty() && !u.has_dual() && !u.has_settings());
+        assert!(Model::from_id("B170").has_find() && !Model::from_id("B155").has_find());
     }
 
     #[test]
@@ -1171,7 +1088,7 @@ mod tests {
 
     #[test]
     fn with_control_edits_one_and_keeps_the_rest() {
-        let m = Model::Headphone1;
+        let m = Model::from_id("B170");
         let slots = m.slots();
         let fixed = Control {
             device: 6,
@@ -1185,19 +1102,19 @@ mod tests {
             .iter()
             .find(|s| (s.button, s.gesture) == (10, 1))
             .unwrap();
-        let out = with_control(&list, &slots, s, 34).unwrap();
+        let out = with_control(&list, slots, s, 34).unwrap();
         assert_eq!(out.len(), list.len());
         assert!(out.contains(&fixed));
         let changed: Vec<_> = out.iter().zip(&list).filter(|(a, b)| a != b).collect();
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].0.op, 34);
         // an operation the slot does not allow is refused
-        assert!(with_control(&list, &slots, s, 18).is_none());
+        assert!(with_control(&list, slots, s, 18).is_none());
     }
 
     #[test]
     fn with_control_keeps_unoffered_op_from_captured_list() {
-        let m = Model::Headphone1;
+        let m = Model::from_id("B170");
         let slots = m.slots();
         // captured: (6,1,7,22) (6,10,1,32) (6,10,7,11)
         let list: Vec<Control> = [(1, 7, 22), (10, 1, 32), (10, 7, 11)]
@@ -1213,7 +1130,7 @@ mod tests {
             .iter()
             .find(|s| (s.button, s.gesture) == (10, 7))
             .unwrap();
-        let out = with_control(&list, &slots, s, 1).unwrap();
+        let out = with_control(&list, slots, s, 1).unwrap();
         assert!(out.contains(&list[1]));
         assert_eq!(out[2].op, 1);
         assert_eq!(op_label(32), "Phone shortcut (set in phone app)");
@@ -1222,15 +1139,15 @@ mod tests {
 
     #[test]
     fn with_control_refuses_empty_or_incomplete_lists() {
-        for m in [Model::Headphone1, Model::Ear2] {
+        for m in [Model::from_id("B170"), Model::from_id("B155")] {
             let slots = m.slots();
             let s = &slots[0];
             let op = s.allowed[0];
-            assert!(with_control(&[], &slots, s, op).is_none());
+            assert!(with_control(&[], slots, s, op).is_none());
             let mut part = m.default_controls();
             part.pop();
-            assert!(with_control(&part, &slots, s, op).is_none());
-            assert!(with_control(&m.default_controls(), &slots, s, op).is_some());
+            assert!(with_control(&part, slots, s, op).is_none());
+            assert!(with_control(&m.default_controls(), slots, s, op).is_some());
         }
     }
 }

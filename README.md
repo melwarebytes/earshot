@@ -7,6 +7,8 @@ A small Windows tray app for Nothing Ear (2) and Nothing Headphone (1). Click th
   <img src="docs/screenshots/earbuds.png" width="240" alt="Ear (2), left, right and case battery">
   <img src="docs/screenshots/anc-off.png" width="240" alt="Headphone (1), noise control off">
   <img src="docs/screenshots/transparency.png" width="240" alt="Ear (2), transparency mode">
+  <img src="docs/screenshots/settings-headphone.png" width="240" alt="Headphone (1), settings page">
+  <img src="docs/screenshots/settings-earbuds.png" width="240" alt="Ear (2), settings page">
 </p>
 
 The screenshots use built-in demo data, not a real device.
@@ -19,16 +21,23 @@ Earshot is an independent, clean-room project. It is not affiliated with, endors
 - Noise control: off, transparency, noise cancellation, with levels
 - Equaliser presets
 - In-ear / ear detection toggle
+- Settings page (Ear (2) and Headphone (1)): dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones (Headphone (1) only)
 - Runs from the tray, no window in the taskbar, no network access
-
-Coming in the next release (on `main`, not in v0.1.0): a settings page with dual connection, audio codec (AAC / LDAC / LHDC), button and gesture remapping, and find my headphones.
 
 Status by device:
 
 | Device | Status |
 |---|---|
-| Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection |
-| Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets |
+| Headphone (1) | Verified on real hardware: battery, noise control and levels, EQ presets, ear detection, settings page (dual connection, codec, controls, find my headphones) |
+| Ear (2) | Verified on real hardware: left, right and case battery, noise control and levels, EQ presets, settings page (dual connection, codec, controls) |
+
+### Other models
+
+These models are recognised and should work, but they have not been tested on hardware: Ear (1), Ear (stick), Ear, Ear (a), Ear (3), Ear (3a), Ear (open), Ear Note, Headphone (1) Pro, Headphone (a), CMF Buds, Buds 2, Buds 2 Plus, Buds 2a, Buds Pro, Buds Pro 2, Buds Neo, Clip Pro, Headphone Pro and Neckband Pro. Each one only shows the controls it has. Models with a different equaliser (the CMF Dirac ones) show no equaliser yet.
+
+CMF Speaker S and Speaker M are recognised but not supported yet, so Earshot sends them nothing.
+
+If you own one of these, please tell us how it went by [opening an issue](https://github.com/melwarebytes/earshot/issues) (there is a device report template) and say whether it works. If something is broken, report it there as a bug. If you can fix it, a pull request is welcome.
 
 ## Install
 
@@ -37,8 +46,8 @@ Status by device:
 3. Verify the download. In PowerShell, from the download folder:
 
    ```powershell
-   Get-FileHash .\earshot-v0.1.0-windows-x64.exe -Algorithm SHA256
-   Get-Content .\earshot-v0.1.0-windows-x64.exe.sha256
+   Get-FileHash .\earshot-v1.0.0-windows-x64.exe -Algorithm SHA256
+   Get-Content .\earshot-v1.0.0-windows-x64.exe.sha256
    ```
 
    The two hashes must match.
@@ -70,7 +79,7 @@ Requires a recent stable Rust toolchain on Windows.
 cargo build --release --locked
 ```
 
-The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode). Add `EARSHOT_DEMO_VIEW=settings` to open the settings page.
+The executable is `target/release/earshot.exe`. Developer aids: `--show` or `EARSHOT_SHOW=1` keeps the popup open, and `EARSHOT_DEMO=headphone|buds` (or a model id such as `EARSHOT_DEMO=B181`) shows canned data (add `-off`, `-transparency`, `-low`, `-mid` or `-adaptive` to pick a noise mode). Add `EARSHOT_DEMO_VIEW=settings` to open the settings page.
 
 ## Project docs
 

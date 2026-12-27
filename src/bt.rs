@@ -128,7 +128,7 @@ fn open(info: &DeviceInformation) -> Result<(StreamSocket, String), String> {
 }
 
 /// Settings-page reads, only for what the model is known to support.
-pub fn settings_requests(m: Model) -> Vec<Request> {
+fn settings_requests(m: Model) -> Vec<Request> {
     let mut v = Vec::new();
     if m.has_dual() {
         v.push(Request::GetDual);
@@ -146,22 +146,39 @@ pub fn settings_requests(m: Model) -> Vec<Request> {
 }
 
 fn init_requests(m: Model) -> Vec<Request> {
-    let mut v = vec![
-        Request::Model,
-        Request::Firmware,
-        Request::Battery,
-        Request::GetAnc,
-        Request::GetEq,
-    ];
-    // Only ask for what the model is known to have; unknown models get both.
-    if m != Model::Ear2 {
+    // Recognised but unsupported models are sent nothing.
+    if !m.supported {
+        return Vec::new();
+    }
+    let mut v = vec![Request::Model, Request::Firmware, Request::Battery];
+    // Only ask for what the model has; unknown models get the generic set.
+    if m.anc.is_some() {
+        v.push(Request::GetAnc);
+    }
+    if !m.eq.is_empty() {
+        v.push(Request::GetEq);
+    }
+    if m.in_ear.asks() {
         v.push(Request::GetInEar);
     }
-    if m != Model::Headphone1 {
+    if m.low_lag.asks() {
         v.push(Request::GetLowLag);
     }
     v.extend(settings_requests(m));
     v
+}
+
+/// The model the device itself reports wins; the name is only the fallback.
+fn resolve(by_name: Model, by_id: Option<Model>) -> Model {
+    by_id.filter(|m| m.is_known()).unwrap_or(by_name)
+}
+
+/// Init requests for `m` that have not been sent yet. Empty for unsupported models.
+fn pending(m: Model, sent: &[Request]) -> Vec<Request> {
+    init_requests(m)
+        .into_iter()
+        .filter(|r| !sent.contains(r))
+        .collect()
 }
 
 /// Runs until the link drops; returns the reason.
@@ -186,6 +203,7 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
 
         let dead = Arc::new(AtomicBool::new(false));
         let (rtx, rdead) = (tx.clone(), dead.clone());
+        let (mtx, model_rx) = mpsc::channel::<Model>();
         let reader_thread = thread::spawn(move || {
             let mut dec = Decoder::default();
             loop {
@@ -209,6 +227,9 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
                         continue;
                     };
                     log_note(&format!("rx cmd=0x{:04X} -> {m:?}", f.cmd));
+                    if let Message::Model(id) = &m {
+                        let _ = mtx.send(*id);
+                    }
                     if rtx.send(Event::Msg(m)).is_err() {
                         break;
                     }
@@ -229,11 +250,32 @@ fn session(tx: &Sender<Event>, rx: &Receiver<Request>, sock: &StreamSocket, name
         };
 
         let outcome = (|| {
-            for r in init_requests(model) {
+            // Requests queued before or during the connect belong to an older link.
+            while rx.try_recv().is_ok() {}
+            // Ask who we are first, so a renamed device still gets the right requests.
+            send(&Request::Model)?;
+            let mut sent = vec![Request::Model];
+            let id = model_rx.recv_timeout(Duration::from_millis(1500)).ok();
+            let mut cur = resolve(model, id);
+            log_note(&format!("model resolved: {cur:?}"));
+            for r in pending(cur, &sent) {
                 send(&r)?;
+                sent.push(r);
             }
             loop {
+                // A different id can still arrive later: ask only for what is new.
+                while let Ok(m) = model_rx.try_recv() {
+                    if m.is_known() && m != cur {
+                        cur = m;
+                        log_note(&format!("model changed: {cur:?}"));
+                        for r in pending(cur, &sent) {
+                            send(&r)?;
+                            sent.push(r);
+                        }
+                    }
+                }
                 match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(_) if !cur.supported => {} // unsupported: nothing is ever sent
                     Ok(req) => {
                         send(&req)?;
                         if let Some(c) = req.confirm() {
@@ -315,4 +357,85 @@ fn log_frame(dir: &str, bytes: &[u8]) {
 
 fn log_note(msg: &str) {
     log_line(&format!("-- {msg}"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Request as R;
+
+    fn reqs(id: &str) -> Vec<Request> {
+        init_requests(Model::from_id(id))
+    }
+
+    /// The verified models and the generic fallback must keep asking for exactly these.
+    #[test]
+    fn verified_models_requests_unchanged() {
+        let head = [R::Model, R::Firmware, R::Battery, R::GetAnc, R::GetEq];
+        let settings = [R::GetDual, R::GetCodec, R::GetControls];
+        assert_eq!(
+            reqs("B155"),
+            [&head[..], &[R::GetLowLag], &settings].concat()
+        );
+        assert_eq!(
+            reqs("B170"),
+            [&head[..], &[R::GetInEar], &settings, &[R::GetFind]].concat()
+        );
+        assert_eq!(
+            init_requests(Model::default()),
+            [&head[..], &[R::GetInEar, R::GetLowLag]].concat()
+        );
+    }
+
+    #[test]
+    fn settings_reads_only_for_models_with_settings() {
+        for t in ["B181", "B168", "B174", "B192", "E494"] {
+            assert!(settings_requests(Model::from_id(t)).is_empty(), "{t}");
+            assert!(
+                !reqs(t)
+                    .iter()
+                    .any(|r| matches!(r, R::GetDual | R::GetCodec | R::GetControls | R::GetFind))
+            );
+        }
+    }
+
+    #[test]
+    fn renamed_speaker_gets_nothing_after_model() {
+        // Name is unknown (generic), the id then says E494.
+        let cur = resolve(Model::from_name("My speaker"), Some(Model::from_id("E494")));
+        assert_eq!(cur, Model::from_id("E494"));
+        assert!(pending(cur, &[R::Model]).is_empty());
+    }
+
+    #[test]
+    fn id_after_unknown_name_gives_that_models_set() {
+        let cur = resolve(Model::from_name("My buds"), Some(Model::from_id("B181")));
+        let mut all = vec![R::Model];
+        all.extend(pending(cur, &[R::Model]));
+        assert_eq!(all, reqs("B181"));
+        // No id answer: the name decides.
+        assert_eq!(
+            resolve(Model::from_id("B155"), None),
+            Model::from_id("B155")
+        );
+    }
+
+    /// Settings reads are part of the pending set, so a late id still gets them.
+    #[test]
+    fn late_model_change_asks_only_for_the_new() {
+        let sent = init_requests(Model::default());
+        let new = pending(Model::from_id("B155"), &sent);
+        assert_eq!(new, [R::GetDual, R::GetCodec, R::GetControls]);
+        assert_eq!(
+            pending(Model::from_id("B170"), &[R::Model]),
+            reqs("B170")[1..]
+        );
+    }
+
+    #[test]
+    fn requests_follow_the_model() {
+        assert!(!reqs("B174").contains(&R::GetAnc)); // no noise control
+        assert!(!reqs("B168").contains(&R::GetEq)); // Dirac preset family
+        assert!(reqs("E494").is_empty()); // unsupported: nothing sent
+    }
 }
